@@ -1,16 +1,18 @@
-"""DeepSeek LLM 客户端（OpenAI 兼容，stdlib urllib，零第三方依赖）。
+"""DeepSeek LLM 客户端（OpenAI 兼容，网络层用 stdlib urllib）。
 
 - 配置来源：环境变量 LLM_BASE_URL / LLM_API_KEY / LLM_MODEL_ID；项目根 .env 会被自动加载
   （不覆盖已有环境变量，纯 stdlib，不依赖 python-dotenv）
 - 无 key 或调用失败时，回退到调用方提供的 mock_output，保证 demo 可离线跑
 - chat_json_traced 返回 (output, meta)：meta 含 mock 标志 / prompt、completion tokens / 耗时 / 成本估算，
   供事件溯源（trace）记录每次 LLM 调用
+- 输出结构校验用 Pydantic v2（chat_json_checked），是项目唯一的第三方依赖
 """
 from __future__ import annotations
 
 import json
 import os
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -95,9 +97,23 @@ class LLMClient:
             )
             return output, self._meta(start, mock=False, prompt_tokens=prompt_tokens,
                                       completion_tokens=completion_tokens)
-        except Exception:
-            # 网络失败 / key 失效 / 解析失败：回退 mock，保证可复现
-            return fallback, self._meta(start, mock=True, error="fallback",
+        except urllib.error.HTTPError as e:
+            # 服务端拒绝：key 失效(401) / 限流(429) / 服务端错误(5xx)
+            return fallback, self._meta(start, mock=True, error=f"http_{e.code}",
+                                        prompt_tokens=_est_tokens(system + user),
+                                        completion_tokens=_est_tokens(json.dumps(fallback, ensure_ascii=False)))
+        except urllib.error.URLError as e:
+            # 网络层失败：DNS / 连接拒绝 / 超时
+            return fallback, self._meta(start, mock=True, error=f"network_{type(e.reason).__name__}",
+                                        prompt_tokens=_est_tokens(system + user),
+                                        completion_tokens=_est_tokens(json.dumps(fallback, ensure_ascii=False)))
+        except (json.JSONDecodeError, KeyError, IndexError, TypeError) as e:
+            # 响应解析失败：非 JSON / 缺字段 / 结构不符
+            return fallback, self._meta(start, mock=True, error=f"parse_{type(e).__name__}",
+                                        prompt_tokens=_est_tokens(system + user),
+                                        completion_tokens=_est_tokens(json.dumps(fallback, ensure_ascii=False)))
+        except Exception as e:  # noqa: BLE001 —— 兜底：任何未知错误也不让流程崩
+            return fallback, self._meta(start, mock=True, error=f"unknown_{type(e).__name__}",
                                         prompt_tokens=_est_tokens(system + user),
                                         completion_tokens=_est_tokens(json.dumps(fallback, ensure_ascii=False)))
 

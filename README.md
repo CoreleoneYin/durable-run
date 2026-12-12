@@ -40,6 +40,37 @@
 | 不可控 | 不能暂停/取消/等审批 | 状态机 + signal/timer + 无人值守 Worker + 补偿（saga）|
 | 不可证 | 只能肉眼看最终答案 | 故障注入 + 确定性评分 + 回放对比 |
 
+### 端到端时序（离职销售客户再分配）
+
+```mermaid
+sequenceDiagram
+    participant A as 管理员
+    participant WF as Workflow<br/>(durable execution)
+    participant LLM as LLM<br/>(判断路径)
+    participant S as Store<br/>(SQLite 控制路径)
+    participant APP as APP 审批
+    participant BPM as 人员变动 BPM
+
+    A->>WF: 发起人员变动（自然语言）
+    WF->>LLM: 解析意图（Pydantic 校验）
+    WF->>S: 创建 BPM(hold) + 分配任务(0)
+    WF->>LLM: 生成分配方案（校验器拒绝则修复，最多3轮，仍错则确定性兜底）
+    WF->>S: 提交审批（任务→3，唯一审批流约束）
+    WF->>APP: 等待 +1/+2（挂起 Suspend）
+    APP-->>WF: 通过/拒绝/超时（signal/timer 唤醒）
+    alt APP 通过
+        WF->>S: 任务→4，创建换绑 async_task(4-hold)
+        WF->>BPM: 等待人员变动审批（挂起）
+        BPM-->>WF: 通过
+        WF->>S: 放行(4→0) + 事务换绑(0→1→2)<br/>状态+业务+事件同一事务
+    else APP 拒绝
+        WF->>S: 打回（任务→0 可编辑）
+    else APP/BPM 超时或拒绝
+        WF->>S: 补偿：撤销换绑任务(→5)
+    end
+    Note over WF,S: 每步 checkpoint + 事件落库；崩溃后 Worker 从断点续跑
+```
+
 ## 范围边界（v1）
 
 - activity **全部 mock**，不接真实业务系统；

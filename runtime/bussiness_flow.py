@@ -13,6 +13,7 @@ import os
 from typing import cast
 
 from .activity import Activity, Effect
+from .bussiness_config import colleagues_of, load_org
 from .bussiness_schema import Diagnosis, IntentParse, RebindPlan
 from .bussiness_store import BussinessStore
 from .bussiness_state import AsyncTaskStatus, TaskStatus
@@ -132,7 +133,7 @@ def _load_customers(ctx: Context) -> list[str]:
     ).fetchall()
     customers = [r["customer_id"] for r in rows]
     ctx.state["customers"] = customers
-    ctx.state["colleagues"] = ["S2", "S3"]
+    ctx.state["colleagues"] = colleagues_of(load_org(), departing)  # 从组织架构配置推导
     return customers
 
 
