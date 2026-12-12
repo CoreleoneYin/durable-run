@@ -80,6 +80,14 @@ class Store:
         self.lock = threading.RLock()
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """旧库缺列时幂等补齐（CREATE TABLE IF NOT EXISTS 不会给已存在的表加列）。"""
+        cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(signals)").fetchall()}
+        if "consumed" not in cols:
+            self.conn.execute("ALTER TABLE signals ADD COLUMN consumed INTEGER NOT NULL DEFAULT 0")
+            self.conn.commit()
 
     def close(self) -> None:
         self.conn.close()

@@ -335,7 +335,6 @@ def main() -> None:
                 s.close()
             except Exception:
                 pass
-        tmp_metrics = None
 
     by_cat = {k: [] for k in CATEGORIES}
     for r in results:
@@ -367,6 +366,9 @@ def main() -> None:
                   f"{m.cost_usd:<12.6f}{round(m.duration_ms):<10}")
         print(f"{'合计':<12}{len(case_metrics):<8}{total_m.calls:<8}{total_m.retries:<8}"
               f"{total_m.total_tokens:<12}{total_m.cost_usd:<12.6f}{round(total_m.duration_ms):<10}")
+        by_purpose = "、".join(f"{k}×{v}" for k, v in sorted(total_m.by_purpose.items()))
+        if by_purpose:
+            print(f"按用途分布：{by_purpose}")
 
     if total != len(CASES):
         sys.exit(1)

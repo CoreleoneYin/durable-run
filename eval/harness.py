@@ -9,11 +9,13 @@
 """
 from __future__ import annotations
 
+import os
 import sqlite3
 import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from uuid import uuid4
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -75,7 +77,7 @@ def seed(store, setup: Setup) -> None:
 
 
 def run_child(db: Path, run_id: str, crash_at: str | None = None) -> int:
-    env = dict(__import__("os").environ)
+    env = dict(os.environ)
     env["LLM_API_KEY"] = ""
     env.pop("CRASH_AT", None)
     if crash_at:
@@ -101,7 +103,7 @@ def execute(case: CaseSpec, db: Path, store_cls, workflow_factory, helpers: dict
     if kind == "workflow_run":
         wf = workflow_factory()
         init = dict(a.get("initial_state") or {"instruction": "把 S1 名下客户分配掉"})
-        run_id = __import__("uuid").uuid4().hex
+        run_id = uuid4().hex
         _, state, status = wf.run(store, initial_state=init, run_id=run_id, verbose=False)
         if a.get("run_twice"):
             wf.run(store, run_id=run_id, verbose=False)
@@ -156,18 +158,20 @@ def execute(case: CaseSpec, db: Path, store_cls, workflow_factory, helpers: dict
 
     elif kind == "crash_resume":
         store.close()
-        run_id = __import__("uuid").uuid4().hex
+        run_id = uuid4().hex
         for point in a["crashes"]:
             rc = run_child(db, run_id, crash_at=point)
+            assert rc == 137, f"注入点 {point} 应崩溃(137)，实际退出码 {rc}——假阳性防护"
             result.setdefault("crash_codes", []).append(rc)
         rc = run_child(db, run_id)
+        assert rc == 0, f"续跑应成功，实际退出码 {rc}"
         result["final_rc"] = rc
         store = store_cls(db)
 
     elif kind == "fault_retry":
         from runtime.bussiness_state import AsyncTaskStatus as _ATS
-        old = __import__("os").environ.get("FAULT_AT")
-        __import__("os").environ["FAULT_AT"] = "rebind_fail"
+        old = os.environ.get("FAULT_AT")
+        os.environ["FAULT_AT"] = "rebind_fail"
         aid = store.create_async_task("rebind", payload=a.get("mapping") or {})
         store.release_async_task(aid)
         mapping = a.get("mapping") or {}
@@ -181,9 +185,9 @@ def execute(case: CaseSpec, db: Path, store_cls, workflow_factory, helpers: dict
             if a.get("retry_between") and i < n_fail - 1:
                 store.set_async_status(aid, _ATS.CREATED)  # 3->0；最后一次失败后停在 3
         if old is None:
-            __import__("os").environ.pop("FAULT_AT", None)
+            os.environ.pop("FAULT_AT", None)
         else:
-            __import__("os").environ["FAULT_AT"] = old
+            os.environ["FAULT_AT"] = old
         if a.get("final_success"):
             # 失败后状态是 FAILED(3)，需重置回 CREATED(0) 才能再执行
             from runtime.bussiness_state import AsyncTaskStatus as _ATS2

@@ -161,7 +161,19 @@ durable-run/
 └── docs/               # design.md（P0 设计定稿）+ architecture.md（架构图）
 ```
 
-架构图与机制映射见 [docs/architecture.md](docs/architecture.md)，完整设计见 [docs/design.md](docs/design.md)。
+架构图与机制映射见 [docs/architecture.md](docs/architecture.md)，完整设计见 [docs/design.md](docs/design.md)，开发中踩过的坑见 [docs/lessons.md](docs/lessons.md)。
+
+## 换一个业务场景要改什么
+
+runtime 是领域无关的内核，业务只是验证载体。接入新业务只动三个 `bussiness_*` 文件：
+
+| 文件 | 内容 | 新业务要改什么 |
+|---|---|---|
+| `bussiness_state.py` | 状态枚举 + 迁移表 | 定义新业务的状态机（如订单 0-5） |
+| `bussiness_store.py` | 业务表 + 实体方法 | 业务表 schema + 事务/审批/补偿方法 |
+| `bussiness_flow.py` | 业务 activity + 步骤清单 | 11 个步骤函数换成新业务的步骤 |
+
+其余全部复用：workflow 执行引擎、checkpoint/断点、事务恰好一次、durable timer/signal、无人值守 Worker、事件溯源与 Replay、Pydantic 输出校验、故障注入与整套评测框架（harness 的用例只需换数据）。
 
 ## 参考项目
 

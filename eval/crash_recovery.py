@@ -24,7 +24,7 @@ DB = ROOT / "crash_demo.db"
 CRASH_POINTS = [
     None,
     "step_submit_approval",
-    "step_execute_rebind",
+    "step_finalize_bpm",   # 换绑执行前崩溃（换绑在 finalize_bpm 步骤内）
     "rebind_before_commit",
 ]
 
@@ -42,6 +42,7 @@ def fresh_db() -> None:
 
 def run_child(crash_at: str | None, run_id: str) -> int:
     env = dict(os.environ)
+    env["LLM_API_KEY"] = ""  # 评测确定性：强制走 mock（与 bench/compare/replay 一致）
     if crash_at:
         env["CRASH_AT"] = crash_at
     else:

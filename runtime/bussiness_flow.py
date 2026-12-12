@@ -74,7 +74,8 @@ def _generate_plan(ctx: Context) -> dict:
     customers = ctx.state["customers"]
     colleagues = ctx.state["colleagues"]
 
-    if not customers:
+    # 无客户可分配，或离职销售所在团队没有其他同事（单人团队）→ 空方案，换绑自然跳过
+    if not customers or not colleagues:
         ctx.state["plan"] = {}
         return {}
 

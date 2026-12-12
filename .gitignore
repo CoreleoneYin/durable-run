@@ -3,6 +3,7 @@ __pycache__/
 *.egg-info/
 .venv/
 *.db
+*.db-journal
 *.sqlite
 *.sqlite3
 .pytest_cache/

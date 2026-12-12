@@ -21,10 +21,6 @@ from .store import Store
 from .trace import EventType, timeline
 
 
-class NonDeterminismError(Exception):
-    """重放时的 key 序列与实际执行不一致（workflow 行为不确定）。"""
-
-
 @dataclass
 class ReplayResult:
     state: dict[str, Any]          # 从事件重建出的最终 state

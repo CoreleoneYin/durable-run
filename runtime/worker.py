@@ -88,10 +88,15 @@ class Worker:
                     except Exception:
                         self.stats.errors += 1
 
-            # 3) 对被触发的 run 统一续跑（重放 checkpoint + 推进到下一站）
+            # 3) 对被触发的 run 统一续跑（重放 checkpoint + 推进到下一站）。
+            # 单个 workflow 异常不杀死 worker：记 errors，其余 run 照常续跑，
+            # 失败 run 保持原状态等待下轮重试（Temporal「Workflow Task 失败隔离」语义）。
             for run_id in resumed:
-                self.wf.run(self.store, run_id=run_id, verbose=False)
-                self.stats.resumed += 1
+                try:
+                    self.wf.run(self.store, run_id=run_id, verbose=False)
+                    self.stats.resumed += 1
+                except Exception:
+                    self.stats.errors += 1
             return len(resumed)
 
     def run_forever(self, interval: float = 0.5, max_polls: int | None = None,

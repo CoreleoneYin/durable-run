@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -114,7 +115,7 @@ def run_v2(db: Path, llm: FaultyLLM) -> tuple[bool, int]:
 
 
 def main() -> None:
-    n = int(__import__("os").environ.get("LLM_ROBUSTNESS_ROUNDS", "10"))
+    n = int(os.environ.get("LLM_ROBUSTNESS_ROUNDS", "10"))
     print(f"LLM 判断错误 vs 运行时兜底：{len(SCENARIOS)} 场景 × 2 实现 × {n} 轮\n")
     print(f"{'场景':<36}{'naive(无兜底)':<18}{'V2(有兜底)':<18}")
 
