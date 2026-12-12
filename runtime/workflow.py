@@ -1,0 +1,147 @@
+"""持久化执行循环（durable execution 的核心）。
+
+- 把工作流建模为有序 Activity 列表
+- 每执行完一步：写 step_executions（trace）+ 更新 runs.checkpoint / current_step（断点）
+- 断点续跑：从 current_step 之后继续，已完成步骤不再重复执行
+- 挂起/恢复：Activity 抛 Suspend 时，持久化状态并标记 waiting，外部 signal/timer 后再次 run 续跑
+- 故障注入：CRASH_AT 环境变量可在指定步骤前崩溃（配合 eval/crash_recovery.py）
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+from typing import Any
+from uuid import uuid4
+
+from .activity import Activity
+from .faults import crash_if
+from .store import Store, utcnow
+from .trace import EventType, emit
+
+
+class Suspend(Exception):
+    """工作流挂起：等待外部 signal（如人工审批）。"""
+
+    def __init__(self, wait_name: str):
+        self.wait_name = wait_name
+
+
+@dataclass
+class Context:
+    store: Store
+    run_id: str
+    state: dict[str, Any] = field(default_factory=dict)
+
+
+class Workflow:
+    def __init__(self, name: str, steps: list[Activity]):
+        self.name = name
+        self.steps = steps
+
+    def run(
+        self,
+        store: Store,
+        initial_state: dict | None = None,
+        run_id: str | None = None,
+        verbose: bool = True,
+    ) -> tuple[str, dict, str]:
+        """执行工作流；返回 (run_id, state, status)，status ∈ {completed, waiting}。
+
+        run_id 非空时从断点续跑（不存在则用该 id 创建）。
+        """
+        ctx, created = self._load_or_create(store, run_id, initial_state or {})
+
+        names = [s.name for s in self.steps]
+        start = 0
+        row = store.conn.execute("SELECT current_step FROM runs WHERE run_id=?", (ctx.run_id,)).fetchone()
+        if row and row["current_step"] in names:
+            start = names.index(row["current_step"]) + 1
+
+        emit(store, ctx.run_id, EventType.WORKFLOW_STARTED if created else EventType.WORKFLOW_RESUMED,
+             {"workflow": self.name, "from_step": names[start] if start < len(names) else None,
+              "initial_state": initial_state or {}})
+
+        for step in self.steps[start:]:
+            crash_if("step_" + step.name)  # 故障注入点：该步骤执行前崩溃
+            if verbose:
+                print(f"  ▶ 执行步骤 {step.name}")
+            # 确定性 key：step 名 + 执行前的 state（Temporal 式确定性检测的基础）
+            key = hashlib.sha256(
+                (step.name + json.dumps(ctx.state, sort_keys=True, ensure_ascii=False)).encode()
+            ).hexdigest()[:16]
+            emit(store, ctx.run_id, EventType.STEP_STARTED,
+                 {"step": step.name, "key": key}, commit=False)
+            try:
+                output = step.run(ctx)
+            except Suspend as s:
+                emit(store, ctx.run_id, EventType.STEP_SUSPENDED,
+                     {"step": step.name, "wait": s.wait_name, "key": key,
+                      "state_after": dict(ctx.state)}, commit=False)
+                self._suspend(ctx, s.wait_name)
+                if verbose:
+                    print(f"  ⏸ 挂起：等待 {s.wait_name}")
+                return ctx.run_id, ctx.state, "waiting"
+            except Exception as e:
+                emit(store, ctx.run_id, EventType.STEP_FAILED,
+                     {"step": step.name, "error": f"{type(e).__name__}: {e}", "key": key})
+                raise
+            # state_after 取执行后的 ctx.state（含业务函数写入的字段），
+            # 与 _record_step 写入 checkpoint 的内容完全一致。
+            emit(store, ctx.run_id, EventType.STEP_SUCCEEDED,
+                 {"step": step.name, "output": output, "key": key,
+                  "state_after": dict(ctx.state)}, commit=False)
+            self._record_step(ctx, step.name, output, key)
+            ctx.state[step.name] = output
+
+        store.conn.execute(
+            "UPDATE runs SET status='completed', updated_at=? WHERE run_id=?",
+            (utcnow(), ctx.run_id),
+        )
+        emit(store, ctx.run_id, EventType.WORKFLOW_COMPLETED, {}, commit=False)
+        store.conn.commit()
+        if verbose:
+            print(f"  ✔ 工作流完成（run_id={ctx.run_id}）")
+        return ctx.run_id, ctx.state, "completed"
+
+    def _load_or_create(self, store: Store, run_id: str | None, initial_state: dict) -> tuple[Context, bool]:
+        """返回 (ctx, created)：created=True 表示新建 run，False 表示断点续跑。"""
+        if run_id is not None:
+            row = store.conn.execute(
+                "SELECT run_id, checkpoint FROM runs WHERE run_id=?", (run_id,)
+            ).fetchone()
+            if row is not None:
+                state = json.loads(row["checkpoint"]) if row["checkpoint"] else initial_state
+                return Context(store=store, run_id=run_id, state=state), False
+        else:
+            run_id = uuid4().hex
+        now = utcnow()
+        store.conn.execute(
+            "INSERT INTO runs(run_id,workflow_name,status,created_at,updated_at)"
+            " VALUES(?,?,?,?,?)",
+            (run_id, self.name, "running", now, now),
+        )
+        store.conn.commit()
+        return Context(store=store, run_id=run_id, state=initial_state), True
+
+    def _record_step(self, ctx: Context, step_name: str, output: Any, key: str) -> None:
+        now = utcnow()
+        ctx.store.conn.execute(
+            "INSERT INTO step_executions(run_id,step_name,status,input,output,idempotency_key,started_at,completed_at)"
+            " VALUES(?,?,?,?,?,?,?,?)",
+            (ctx.run_id, step_name, "succeeded", json.dumps(ctx.state, ensure_ascii=False),
+             json.dumps(output, ensure_ascii=False), key, now, now),
+        )
+        ctx.store.conn.execute(
+            "UPDATE runs SET current_step=?, checkpoint=?, updated_at=? WHERE run_id=?",
+            (step_name, json.dumps(ctx.state, ensure_ascii=False), now, ctx.run_id),
+        )
+        ctx.store.conn.commit()
+
+    def _suspend(self, ctx: Context, wait_name: str) -> None:
+        now = utcnow()
+        ctx.store.conn.execute(
+            "UPDATE runs SET status='waiting', checkpoint=?, updated_at=? WHERE run_id=?",
+            (json.dumps(ctx.state, ensure_ascii=False), now, ctx.run_id),
+        )
+        ctx.store.conn.commit()

@@ -1,0 +1,125 @@
+"""SQLite 持久化层（领域无关）：运行时表 + 连接管理 + durable timer。
+
+只含 5 张领域无关的表：runs / events / step_executions / timers / signals。
+业务表（tasks / async_tasks / approval_flows / ...）与业务方法见 bussiness_store.py。
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs (
+    run_id        TEXT PRIMARY KEY,
+    workflow_name TEXT NOT NULL,
+    status        TEXT NOT NULL,
+    current_step  TEXT,
+    checkpoint    TEXT,
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id      TEXT NOT NULL,
+    seq         INTEGER NOT NULL,
+    type        TEXT NOT NULL,
+    payload     TEXT,
+    occurred_at TEXT NOT NULL,
+    UNIQUE(run_id, seq)
+);
+CREATE TABLE IF NOT EXISTS step_executions (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id          TEXT NOT NULL,
+    step_name       TEXT NOT NULL,
+    status          TEXT NOT NULL,
+    input           TEXT,
+    output          TEXT,
+    idempotency_key TEXT,
+    retry_count     INTEGER NOT NULL DEFAULT 0,
+    started_at      TEXT,
+    completed_at    TEXT,
+    UNIQUE(run_id, step_name)
+);
+CREATE TABLE IF NOT EXISTS timers (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id   TEXT NOT NULL,
+    fire_at  TEXT NOT NULL,
+    type     TEXT NOT NULL,
+    payload  TEXT,
+    status   TEXT NOT NULL DEFAULT 'pending'
+);
+CREATE TABLE IF NOT EXISTS signals (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id      TEXT NOT NULL,
+    signal_name TEXT NOT NULL,
+    payload     TEXT,
+    received_at TEXT NOT NULL,
+    consumed    INTEGER NOT NULL DEFAULT 0
+);
+"""
+
+
+def utcnow() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def utcnow_plus(seconds: float) -> str:
+    return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
+
+
+class Store:
+    """领域无关的持久化仓储：连接管理 + 运行时表读写。"""
+
+    def __init__(self, path: str | Path, *, threaded: bool = False):
+        # threaded=True：允许 worker 线程与主线程共享连接（用 lock 串行化）。
+        self.conn = sqlite3.connect(str(path), check_same_thread=not threaded)
+        self.conn.row_factory = sqlite3.Row
+        self.lock = threading.RLock()
+        self.conn.execute("PRAGMA foreign_keys = ON")
+        self.conn.executescript(SCHEMA)
+
+    def close(self) -> None:
+        self.conn.close()
+
+    # ---- 定时器（durable timer，领域无关） ----
+    def create_timer(self, run_id: str, type_: str, fire_at: str, payload: dict | None = None) -> int:
+        cur = self.conn.execute(
+            "INSERT INTO timers(run_id,fire_at,type,payload,status) VALUES(?,?,?,?,?)",
+            (run_id, fire_at, type_, json.dumps(payload, ensure_ascii=False), "pending"),
+        )
+        self.conn.commit()
+        return cur.lastrowid
+
+    def due_timers(self) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT * FROM timers WHERE status='pending' AND fire_at <= ?", (utcnow(),)
+        ).fetchall()
+
+    def fire_timer(self, timer_id: int) -> None:
+        self.conn.execute("UPDATE timers SET status='fired' WHERE id=?", (timer_id,))
+        self.conn.commit()
+
+    # ---- 信号（signal，领域无关） ----
+    def send_signal(self, run_id: str, signal_name: str, payload: dict | None = None) -> int:
+        """外部投递信号：追加一条待消费信号，返回信号 id。"""
+        cur = self.conn.execute(
+            "INSERT INTO signals(run_id,signal_name,payload,received_at) VALUES(?,?,?,?)",
+            (run_id, signal_name, json.dumps(payload or {}, ensure_ascii=False), utcnow()),
+        )
+        self.conn.commit()
+        return cur.lastrowid
+
+    def pending_signals(self, run_id: str) -> list[sqlite3.Row]:
+        """查某 run 的未消费信号（按到达顺序）。"""
+        return self.conn.execute(
+            "SELECT rowid AS id, signal_name, payload FROM signals "
+            "WHERE run_id=? AND consumed=0 ORDER BY rowid",
+            (run_id,),
+        ).fetchall()
+
+    def consume_signal(self, signal_id: int) -> None:
+        self.conn.execute("UPDATE signals SET consumed=1 WHERE rowid=?", (signal_id,))
+        self.conn.commit()
