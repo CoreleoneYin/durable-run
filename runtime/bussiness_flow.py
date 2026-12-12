@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import json
 import os
+from typing import cast
 
 from .activity import Activity, Effect
 from .bussiness_schema import Diagnosis, IntentParse, RebindPlan
+from .bussiness_store import BussinessStore
 from .bussiness_state import AsyncTaskStatus, TaskStatus
 from .faults import ActivityFailed
 from .llm import LLMClient
@@ -21,6 +23,11 @@ from .trace import EventType, emit
 from .workflow import Context, Suspend
 
 client = LLMClient()
+
+
+def _bs(ctx: Context) -> BussinessStore:
+    """业务层窄化：Context.store 是通用 Store，这里 cast 成业务仓储。"""
+    return cast(BussinessStore, ctx.store)
 
 
 def _timeout_sec() -> float:
@@ -106,20 +113,20 @@ def _generate_plan(ctx: Context) -> dict:
 # ---------- 控制路径（确定性） ----------
 
 def _create_bpm_flow(ctx: Context) -> str:
-    bpm_id = ctx.store.create_bpm_flow(ctx.state["intent"]["salesperson"])
+    bpm_id = _bs(ctx).create_bpm_flow(ctx.state["intent"]["salesperson"])
     ctx.state["bpm_id"] = bpm_id
     return bpm_id
 
 
 def _create_task(ctx: Context) -> str:
-    task_id = ctx.store.create_task(payload=ctx.state["intent"])  # deadline 默认 1 个月
+    task_id = _bs(ctx).create_task(payload=ctx.state["intent"])  # deadline 默认 1 个月
     ctx.state["task_id"] = task_id
     return task_id
 
 
 def _load_customers(ctx: Context) -> list[str]:
     departing = ctx.state["intent"]["salesperson"]
-    rows = ctx.store.conn.execute(
+    rows = _bs(ctx).conn.execute(
         "SELECT customer_id FROM customer_bindings WHERE from_sales=? AND status='bound'",
         (departing,),
     ).fetchall()
@@ -132,14 +139,14 @@ def _load_customers(ctx: Context) -> list[str]:
 def _submit_approval(ctx: Context) -> str:
     """幂等约束 #2：一个任务同一时刻只绑一条 active 审批流。"""
     task_id = ctx.state["task_id"]
-    existing = ctx.store.conn.execute(
+    existing = _bs(ctx).conn.execute(
         "SELECT flow_id FROM approval_flows WHERE task_id=? AND status='approving'", (task_id,)
     ).fetchone()
     if existing:
         raise ValueError(f"任务 {task_id} 已绑定审批流 {existing['flow_id']}，不能重复提交")
-    flow_id = ctx.store.create_approval_flow(task_id)
-    ctx.store.set_task_status(task_id, TaskStatus.APPROVING)
-    ctx.store.create_timer(ctx.run_id, "app_approval_timeout", utcnow_plus(_timeout_sec()), {"flow_id": flow_id})
+    flow_id = _bs(ctx).create_approval_flow(task_id)
+    _bs(ctx).set_task_status(task_id, TaskStatus.APPROVING)
+    _bs(ctx).create_timer(ctx.run_id, "app_approval_timeout", utcnow_plus(_timeout_sec()), {"flow_id": flow_id})
     ctx.state["flow_id"] = flow_id
     return flow_id
 
@@ -147,12 +154,12 @@ def _submit_approval(ctx: Context) -> str:
 def _wait_app_approval(ctx: Context) -> str:
     flow_id = ctx.state["flow_id"]
     if ctx.state.get("auto_approve"):
-        ctx.store.approve_level(flow_id, 1, "mgr1")
-        ctx.store.approve_level(flow_id, 2, "mgr2")
-        ctx.store.set_flow_status(flow_id, "approved")
+        _bs(ctx).approve_level(flow_id, 1, "mgr1")
+        _bs(ctx).approve_level(flow_id, 2, "mgr2")
+        _bs(ctx).set_flow_status(flow_id, "approved")
         ctx.state["app_outcome"] = "approved"
         return "approved"
-    status = ctx.store.get_flow_status(flow_id)
+    status = _bs(ctx).get_flow_status(flow_id)
     if status == "approving":
         raise Suspend("app_approval")
     ctx.state["app_outcome"] = status
@@ -163,17 +170,17 @@ def _finalize_app_approval(ctx: Context) -> str:
     task_id = ctx.state["task_id"]
     outcome = ctx.state["app_outcome"]
     if outcome == "approved":
-        ctx.store.set_task_status(task_id, TaskStatus.APPROVED)  # →4
-        aid = ctx.store.create_async_task("rebind", payload=ctx.state["plan"], task_id=task_id)  # 创建换绑（hold）
+        _bs(ctx).set_task_status(task_id, TaskStatus.APPROVED)  # →4
+        aid = _bs(ctx).create_async_task("rebind", payload=ctx.state["plan"], task_id=task_id)  # 创建换绑（hold）
         ctx.state["aid"] = aid
         return "approved"
     if outcome == "rejected":
         # 打回：任务回到可编辑（3→0），重新提交时新建审批流绑定原任务
-        ctx.store.set_task_status(task_id, TaskStatus.CREATED)
+        _bs(ctx).set_task_status(task_id, TaskStatus.CREATED)
         ctx.state["terminated"] = True
         return "rejected"
     # 超时（timeout）→ 任务 5 审批拒绝
-    ctx.store.set_task_status(task_id, TaskStatus.REJECTED)
+    _bs(ctx).set_task_status(task_id, TaskStatus.REJECTED)
     ctx.state["terminated"] = True
     return outcome
 
@@ -182,8 +189,8 @@ def _activate_bpm(ctx: Context) -> str:
     if ctx.state.get("terminated"):
         return "skipped"
     bpm_id = ctx.state["bpm_id"]
-    ctx.store.set_bpm_status(bpm_id, "approving")
-    ctx.store.create_timer(ctx.run_id, "bpm_approval_timeout", utcnow_plus(_timeout_sec()), {"bpm_id": bpm_id})
+    _bs(ctx).set_bpm_status(bpm_id, "approving")
+    _bs(ctx).create_timer(ctx.run_id, "bpm_approval_timeout", utcnow_plus(_timeout_sec()), {"bpm_id": bpm_id})
     return bpm_id
 
 
@@ -192,10 +199,10 @@ def _wait_bpm_approval(ctx: Context) -> str:
         return "skipped"
     bpm_id = ctx.state["bpm_id"]
     if ctx.state.get("auto_approve"):
-        ctx.store.set_bpm_status(bpm_id, "approved")
+        _bs(ctx).set_bpm_status(bpm_id, "approved")
         ctx.state["bpm_outcome"] = "approved"
         return "approved"
-    status = ctx.store.get_bpm_status(bpm_id)
+    status = _bs(ctx).get_bpm_status(bpm_id)
     if status == "approving":
         raise Suspend("bpm_approval")
     ctx.state["bpm_outcome"] = status
@@ -207,21 +214,21 @@ def _finalize_bpm(ctx: Context) -> str:
         return "skipped"
     aid = ctx.state["aid"]
     if ctx.state["bpm_outcome"] == "approved":
-        ctx.store.release_async_task(aid)  # 放行 4-hold → 0（幂等，重入安全）
+        _bs(ctx).release_async_task(aid)  # 放行 4-hold → 0（幂等，重入安全）
         plan = ctx.state["plan"]
         for attempt in range(3):  # 重试上限 3（design.md 第 9 节）
             try:
-                ctx.store.execute_rebind(aid, plan, run_id=ctx.run_id)  # 0→1→2（事务 + 事件）
+                _bs(ctx).execute_rebind(aid, plan, run_id=ctx.run_id)  # 0→1→2（事务 + 事件）
                 return "rebound"
             except ActivityFailed:
                 if attempt == 2:
                     raise  # 超上限：async_task 停在 3
-                at = ctx.store.get_async_task(aid)
+                at = _bs(ctx).get_async_task(aid)
                 if AsyncTaskStatus(at["status"]) == AsyncTaskStatus.FAILED:
-                    ctx.store.set_async_status(aid, AsyncTaskStatus.CREATED)  # 3→0 重试
+                    _bs(ctx).set_async_status(aid, AsyncTaskStatus.CREATED)  # 3→0 重试
         return "rebound"
     # 人员变动 BPM 拒绝/超时 → 补偿：撤销 hold 的换绑任务
-    ctx.store.revoke_async_task(aid)  # 4-hold → 5
+    _bs(ctx).revoke_async_task(aid)  # 4-hold → 5
     return "compensated"
 
 

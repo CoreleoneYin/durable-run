@@ -72,6 +72,8 @@ def main() -> None:
 
     # 步骤 4：逐客户换绑（无事务，步骤级 checkpoint：崩溃后重做整个步骤）
     if step == "plan":
+        if plan is None:  # 防御：checkpoint 缺 plan 时按空处理
+            plan = {}
         for i, (cid, sid) in enumerate(plan.items()):
             if i == 1:
                 crash_if("rebind_mid")  # 换绑中途崩溃：已有 1 个客户换绑

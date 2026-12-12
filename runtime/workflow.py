@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
@@ -18,6 +19,8 @@ from .activity import Activity
 from .faults import crash_if
 from .store import Store, utcnow
 from .trace import EventType, emit
+
+logger = logging.getLogger("runtime.workflow")
 
 
 class Suspend(Exception):
@@ -65,7 +68,7 @@ class Workflow:
         for step in self.steps[start:]:
             crash_if("step_" + step.name)  # 故障注入点：该步骤执行前崩溃
             if verbose:
-                print(f"  ▶ 执行步骤 {step.name}")
+                logger.info("▶ 执行步骤 %s", step.name)
             # 确定性 key：step 名 + 执行前的 state（Temporal 式确定性检测的基础）
             key = hashlib.sha256(
                 (step.name + json.dumps(ctx.state, sort_keys=True, ensure_ascii=False)).encode()
@@ -80,7 +83,7 @@ class Workflow:
                       "state_after": dict(ctx.state)}, commit=False)
                 self._suspend(ctx, s.wait_name)
                 if verbose:
-                    print(f"  ⏸ 挂起：等待 {s.wait_name}")
+                    logger.info("⏸ 挂起：等待 %s", s.wait_name)
                 return ctx.run_id, ctx.state, "waiting"
             except Exception as e:
                 emit(store, ctx.run_id, EventType.STEP_FAILED,
@@ -101,7 +104,7 @@ class Workflow:
         emit(store, ctx.run_id, EventType.WORKFLOW_COMPLETED, {}, commit=False)
         store.conn.commit()
         if verbose:
-            print(f"  ✔ 工作流完成（run_id={ctx.run_id}）")
+            logger.info("✔ 工作流完成（run_id=%s）", ctx.run_id)
         return ctx.run_id, ctx.state, "completed"
 
     def _load_or_create(self, store: Store, run_id: str | None, initial_state: dict) -> tuple[Context, bool]:

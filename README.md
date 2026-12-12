@@ -57,6 +57,22 @@ Python 3.12 · SQLite · 标准库（sqlite3 / urllib / json）· **Pydantic v2*
 
 ```bash
 uv venv .venv && uv pip install -e .    # 首次；之后用 source .venv/bin/activate
+make install                            # 同上（等价）
+```
+
+**常用命令**（`make help` 查看全部）：
+
+```bash
+make test        # 单元测试（13 条）
+make bench       # 30 用例评测 + LLM 成本汇总
+make compare     # 三版本对照（约 40 秒）
+make crash       # 崩溃恢复一致率
+make replay      # 真 Replay 验证
+make worker      # 无人值守 Worker 演示
+make robustness  # LLM 错误 vs 运行时兜底
+make lint        # pyright 类型检查
+make check       # test + bench + crash + replay（不含慢速 compare）
+make demo        # HITL 业务 demo
 ```
 
 以下命令假设已激活 `.venv`（用系统 python 时只需保证装了 pydantic）：

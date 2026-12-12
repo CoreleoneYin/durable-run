@@ -91,6 +91,7 @@ class Store:
             (run_id, fire_at, type_, json.dumps(payload, ensure_ascii=False), "pending"),
         )
         self.conn.commit()
+        assert cur.lastrowid is not None  # INSERT 后必有行 id
         return cur.lastrowid
 
     def due_timers(self) -> list[sqlite3.Row]:
@@ -110,6 +111,7 @@ class Store:
             (run_id, signal_name, json.dumps(payload or {}, ensure_ascii=False), utcnow()),
         )
         self.conn.commit()
+        assert cur.lastrowid is not None  # INSERT 后必有行 id
         return cur.lastrowid
 
     def pending_signals(self, run_id: str) -> list[sqlite3.Row]:

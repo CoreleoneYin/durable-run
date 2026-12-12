@@ -4,10 +4,12 @@
 """
 from __future__ import annotations
 
+import logging
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+logging.basicConfig(level=logging.INFO, format="%(message)s")
 
 from runtime.bussiness_flow import WORKFLOW_STEPS
 from runtime.bussiness_store import BussinessStore as Store
