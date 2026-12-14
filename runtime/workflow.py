@@ -136,7 +136,11 @@ class Workflow:
         return ctx.run_id, ctx.state, "completed"
 
     def _fingerprint(self) -> str:
-        """步骤清单指纹：步骤名序列的 hash——恢复时校验 workflow 定义未变。"""
+        """步骤清单指纹：步骤名序列的 hash——恢复时校验步骤名称与顺序未变。
+
+        兼容边界：同名步骤的实现逻辑变更不在指纹覆盖内（代码变更不重算 hash）；
+        逻辑变更需要 bump workflow version（本原型无版本机制，约定为
+        「活跃 run 期间定义不可变」）。"""
         return hashlib.sha256(
             json.dumps([s.name for s in self.steps], ensure_ascii=False).encode()
         ).hexdigest()[:16]
@@ -145,8 +149,10 @@ class Workflow:
         """返回 (ctx, created)：created=True 表示新建 run，False 表示断点续跑。
 
         恢复时校验 run 身份与状态：workflow_name 与步骤清单指纹都必须匹配
-        （防止传错 workflow 或部署后步骤顺序变化导致错跳步骤），已完成的
-        run 拒绝重复恢复。活跃 run 期间 workflow 定义必须保持不变。
+        （防止传错 workflow 或部署后步骤名称/顺序变化导致错跳步骤），已完成的
+        run 拒绝重复恢复。指纹覆盖步骤名称与顺序；同名步骤的实现变更需
+        bump workflow version。旧库升级遗留的 run 指纹为 NULL，跳过校验
+        ——不承诺跨版本恢复旧活跃 run。
         """
         if run_id is not None:
             row = store.conn.execute(

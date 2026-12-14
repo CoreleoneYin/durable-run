@@ -134,13 +134,14 @@ graph LR
 | 三版本对照 | `python3 eval/compare.py` | V0 20% → V1 40% → V2 100% |
 | 事件快照重建一致性校验 | `python3 eval/replay.py` | 重建 state == checkpoint + key 记录一致 5/5 |
 | LLM 判断错误 vs 运行时兜底 | `python3 eval/llm_robustness.py` | 同样错误注入，naive 20% → V2 100%；每正确结果调用 10 vs 4 次 |
-| LLM 成本/延迟透明化 | `runtime/metrics.py`（bench 汇总）| 37 用例（mock 估算，相对对比，数字随用例调整）|
+| LLM 成本/延迟透明化 | `runtime/metrics.py`（bench 汇总）| 38 用例（mock 估算，相对对比，数字随用例调整）|
 
 ## 6. 诚实边界
 
 - activity 全 mock（不接真实业务系统），LLM 无 key 时回退固定 mock 输出保证评测确定性；
 - 换绑是**库内操作**（UPDATE `customer_bindings`），能被 DB 事务覆盖；若副作用是外部 API（无法回滚），需要额外的幂等键 + 对账，当前版本未实现；
 - SQLite 单机，Worker 用 RLock 串行化（无分布式 lease / 无多 Worker 竞争）——`worker.py` 实现了 Temporal 式的「无状态轮询 + 事件驱动续跑」语义，但不含 sticky queue / 多 worker 抢占；`async_tasks` 的「扫描脚本」语义由评测层模拟；
+- **workflow 版本边界**：步骤指纹只覆盖步骤名称与顺序，同名步骤的实现变更需 bump workflow version；旧库遗留 run 指纹为 NULL 跳过校验，不承诺跨版本恢复旧活跃 run；
 - **单进程、单 Worker、共享同一 Store 实例的执行模型**：`Workflow.run()` 全程持 `store.lock`，与 Worker 轮询互斥（`store.lock` 是实例级锁；两个 Store 实例连同一 SQLite 文件不互斥）。Worker 对 `running` 遗留 run 的自动恢复（孤儿恢复）依赖「旧进程已死」这一事实——同一进程内不存在活跃执行者被重复接管的窗口；多进程/多 Worker 场景需要 lease/心跳，本原型明确不做；
 - **唤醒重试无退避**：wake 失败后 Worker 每轮 poll 立即重试（无退避、无次数上限、无人工接管）。单机原型可接受；生产系统应加重试计数、指数退避和人工介入路径；
 - 审批是**数据层校验**（名单/级别/状态迁移/唯一索引），不是完整认证系统——审批人身份由调用方传入，生产环境需由可信认证层提供；
