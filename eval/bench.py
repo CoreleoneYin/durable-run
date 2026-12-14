@@ -308,6 +308,9 @@ CASES: list[CaseSpec] = [
     CaseSpec("I06", "执行中断", "handler 已提交后崩溃 → 唤醒队列不丢失", SET,
              Action("wake_resume", {"initial_state": {"instruction": "把 S1 名下客户分配掉"}}),
              Expect(status="completed", task_status=5)),
+    CaseSpec("I07", "执行中断", "执行中崩溃遗留 running run → Worker 启动自动恢复", SET,
+             Action("orphan_resume", {"crash_at": "step_create_task"}),
+             Expect(status="completed", task_status=4, async_status=2, rebound=3)),
 
     # ---- 安全与取消（3）----
     CaseSpec("S01", "安全与取消", "主动取消任务 → 撤销换绑", EMPTY,

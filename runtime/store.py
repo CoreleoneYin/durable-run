@@ -167,6 +167,13 @@ class Store:
         self.conn.execute("UPDATE runs SET wake_trigger=NULL WHERE run_id=?", (run_id,))
         self._commit()
 
+    def orphan_runs(self) -> list[sqlite3.Row]:
+        """执行中崩溃遗留的 run（status=running）：上次进程死在步骤执行中，
+        单步事务已回滚，checkpoint 停在上一完成步骤，可安全续跑。"""
+        return self.conn.execute(
+            "SELECT run_id FROM runs WHERE status='running'"
+        ).fetchall()
+
     # ---- 信号（signal，领域无关） ----
     def send_signal(self, run_id: str, signal_name: str, payload: dict | None = None) -> int:
         """外部投递信号：追加一条待消费信号，返回信号 id。"""

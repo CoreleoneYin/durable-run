@@ -61,6 +61,9 @@ CREATE TABLE IF NOT EXISTS approval_records (
     reason     TEXT,
     decided_at TEXT
 );
+-- 幂等约束：同一审批流的同一级只能有一条审批决定（防重复审批/并发竞态）
+CREATE UNIQUE INDEX IF NOT EXISTS idx_approval_flow_level
+    ON approval_records(flow_id, level);
 CREATE TABLE IF NOT EXISTS bpm_flows (
     bpm_id         TEXT PRIMARY KEY,
     salesperson_id TEXT NOT NULL,
@@ -269,27 +272,32 @@ class BussinessStore(Store):
         return row
 
     def approve_level(self, flow_id: str, level: int, approver: str) -> None:
-        self._approval_row(flow_id, level, approver)
-        self.conn.execute(
-            "INSERT INTO approval_records(flow_id,level,approver,status,decided_at)"
-            " VALUES(?,?,?,?,?)",
-            (flow_id, level, approver, "approved", utcnow()),
-        )
-        self.conn.execute("UPDATE approval_flows SET current_level=? WHERE flow_id=?", (level + 1, flow_id))
-        self._commit()
+        # 读-校验-写在同一个事务：并发请求下 (flow_id, level) 唯一索引兜底，
+        # 重复审批抛 IntegrityError 而非静默写两条记录。
+        with self.transaction():
+            self._approval_row(flow_id, level, approver)
+            self.conn.execute(
+                "INSERT INTO approval_records(flow_id,level,approver,status,decided_at)"
+                " VALUES(?,?,?,?,?)",
+                (flow_id, level, approver, "approved", utcnow()),
+            )
+            self.conn.execute(
+                "UPDATE approval_flows SET current_level=? WHERE flow_id=?", (level + 1, flow_id)
+            )
 
     def reject_level(self, flow_id: str, level: int, approver: str, reason: str) -> None:
-        self._approval_row(flow_id, level, approver)  # 拒绝与通过同样受权限/状态/级别约束
-        self.conn.execute(
-            "INSERT INTO approval_records(flow_id,level,approver,status,reason,decided_at)"
-            " VALUES(?,?,?,?,?,?)",
-            (flow_id, level, approver, "rejected", reason, utcnow()),
-        )
-        self.conn.execute(
-            "UPDATE approval_flows SET status=? WHERE flow_id=?",
-            (ApprovalStatus.REJECTED.value, flow_id),
-        )
-        self._commit()
+        # 拒绝与通过同样受权限/状态/级别约束，且读-校验-写同事务
+        with self.transaction():
+            self._approval_row(flow_id, level, approver)
+            self.conn.execute(
+                "INSERT INTO approval_records(flow_id,level,approver,status,reason,decided_at)"
+                " VALUES(?,?,?,?,?,?)",
+                (flow_id, level, approver, "rejected", reason, utcnow()),
+            )
+            self.conn.execute(
+                "UPDATE approval_flows SET status=? WHERE flow_id=?",
+                (ApprovalStatus.REJECTED.value, flow_id),
+            )
 
     def set_flow_status(self, flow_id: str, status: str) -> None:
         """审批流状态迁移（收口）：仅允许 APPROVAL_TRANSITIONS 中的合法边。

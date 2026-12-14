@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 CHILD = ROOT / "eval" / "_workflow_child.py"
+WORKER_CHILD = ROOT / "eval" / "_worker_child.py"
 
 
 # ==================== Dataset：纯数据 ====================
@@ -88,6 +89,18 @@ def run_child(db: Path, run_id: str, crash_at: str | None = None) -> int:
     ).returncode
 
 
+def run_worker_child(db: Path, crash_at: str | None = None) -> int:
+    env = dict(os.environ)
+    env["LLM_API_KEY"] = ""
+    env.pop("CRASH_AT", None)
+    if crash_at:
+        env["CRASH_AT"] = crash_at
+    return subprocess.run(
+        [sys.executable, str(WORKER_CHILD), str(db)],
+        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    ).returncode
+
+
 def execute(case: CaseSpec, db: Path, store_cls, workflow_factory, helpers: dict) -> dict:
     """统一执行入口：按 action.kind 分发，返回 {state, raised, ...} 供 Scorer 评分。"""
     from runtime.faults import ActivityFailed, reset_faults
@@ -137,23 +150,52 @@ def execute(case: CaseSpec, db: Path, store_cls, workflow_factory, helpers: dict
                 result.update(state=state, status=status)
 
     elif kind == "wake_resume":
-        # 持久化唤醒队列验证：run 挂起 → 模拟「handler 事务已提交、wf.run 前崩溃」
-        # （审批状态已改 + timer fired + wake_trigger 已写）→ 用新 Worker 续跑，
-        # 证明重启后不会丢失唤醒。
-        from runtime.worker import Worker
+        # 持久化唤醒队列验证（走真实 Worker handler 路径，不是手工 mark_awake）：
+        # 1) run 挂起在审批；2) 让审批超时 timer 到期；
+        # 3) 子进程跑真实 Worker：handler 事务（审批→timeout + fire + wake_trigger）
+        #    提交后、wf.run 前崩溃（CRASH_AT=worker_before_resume）；
+        # 4) 新子进程再跑 Worker：从 wake_trigger 恢复并完成。
         wf = workflow_factory()
         init = dict(a.get("initial_state") or {"instruction": "把 S1 名下客户分配掉"})
         run_id = uuid4().hex
         _, state, status = wf.run(store, initial_state=init, run_id=run_id, verbose=False)
-        # 模拟 handler 事务已提交（未经 wf.run）
-        helpers["timeout_app"](store, state, run_id)
-        store.mark_awake(run_id, "timer")
-        w = Worker(store=store, wf=wf, timer_handlers={})
-        w.poll_once()  # 应从唤醒队列扫到并续跑
+        # timer 设为已到期
+        store.conn.execute(
+            "UPDATE timers SET fire_at=? WHERE run_id=? AND status='pending'",
+            ("2000-01-01", run_id),
+        )
+        store.conn.commit()
+        result["crash_codes"] = []
+        # 第一次 poll：handler 提交后崩溃（真实 handler 路径写 wake_trigger）
+        rc = run_worker_child(db, crash_at="worker_before_resume")
+        assert rc == 137, f"worker_before_resume 应崩溃(137)，实际 {rc}——假阳性防护"
+        result["crash_codes"].append(rc)
+        # 第二次 poll：新 Worker 从唤醒队列恢复
+        rc = run_worker_child(db)
+        assert rc == 0, f"恢复 poll 应成功，实际 {rc}"
+        result["final_rc"] = rc
+        store = store_cls(db)
         result["status"] = store.conn.execute(
             "SELECT status FROM runs WHERE run_id=?", (run_id,)
         ).fetchone()["status"]
         result["state"] = state
+
+    elif kind == "orphan_resume":
+        # 执行中崩溃遗留 running run → Worker 启动恢复验证：
+        # 子进程在步骤执行中崩溃（run 停在 running），新 Worker poll 应自动恢复。
+        run_id = uuid4().hex
+        rc = run_child(db, run_id, crash_at=a.get("crash_at"))
+        assert rc == 137, f"{a.get('crash_at')} 应崩溃(137)，实际 {rc}"
+        from runtime.worker import Worker
+        store.close()
+        store2 = store_cls(db, threaded=True)
+        w = Worker(store=store2, wf=workflow_factory(), timer_handlers={})
+        w.poll_once()
+        store2.close()
+        store = store_cls(db)
+        result["status"] = store.conn.execute(
+            "SELECT status FROM runs WHERE run_id=?", (run_id,)
+        ).fetchone()["status"]
 
     elif kind == "store_ops":
         # 声明式 store 调用序列：ops = [{call: "create_task", out: "tid"}, ...]

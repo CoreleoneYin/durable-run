@@ -17,6 +17,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from .faults import crash_if
 from .store import Store, utcnow
 from .trace import EventType, emit
 from .workflow import Workflow
@@ -49,6 +50,18 @@ class Worker:
         """轮询一轮，返回本轮推进的 workflow 数量。整轮持锁，避免与主线程并发写。"""
         with self.store.lock:
             self.stats.polls += 1
+
+            # 0) 启动恢复：执行中崩溃遗留的 running run（上次进程死在步骤执行中，
+            #    单步事务已回滚、checkpoint 停在上一完成步骤，可安全续跑）。
+            #    这是单 Worker 策略：多 Worker 场景需要 lease/抢占才能避免双跑。
+            n = 0
+            for row in self.store.orphan_runs():
+                try:
+                    self.wf.run(self.store, run_id=row["run_id"], verbose=False)
+                    self.stats.resumed += 1
+                    n += 1
+                except Exception:
+                    self.stats.errors += 1
 
             # 1) 到期的 durable timer：只处理仍等待中的 run（stale timer 直接作废），
             #    handler 副作用 + fire 标记 + wake_trigger 在同一事务。
@@ -103,7 +116,7 @@ class Worker:
             # 3) 扫描持久化唤醒队列续跑。单个 workflow 异常不杀死 worker：
             # 记 errors，wake_trigger 保留（未被 _suspend/完成路径清除），
             # 下轮自动重试——「失败 run 有持久化重试任务」。
-            n = 0
+            crash_if("worker_before_resume")  # 故障注入点：handler 已提交、wf.run 前崩溃
             for row in self.store.awake_runs():
                 try:
                     self.wf.run(self.store, run_id=row["run_id"], verbose=False)
