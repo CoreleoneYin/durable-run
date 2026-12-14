@@ -14,14 +14,15 @@ from pathlib import Path
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
-    run_id        TEXT PRIMARY KEY,
-    workflow_name TEXT NOT NULL,
-    status        TEXT NOT NULL,
-    current_step  TEXT,
-    checkpoint    TEXT,
-    wake_trigger  TEXT,          -- 持久化唤醒源（timer/signal）：handler 已提交、run 待续跑
-    created_at    TEXT NOT NULL,
-    updated_at    TEXT NOT NULL
+    run_id            TEXT PRIMARY KEY,
+    workflow_name     TEXT NOT NULL,
+    status            TEXT NOT NULL,
+    current_step      TEXT,
+    checkpoint        TEXT,
+    wake_trigger      TEXT,          -- 持久化唤醒源（timer/signal）：handler 已提交、run 待续跑
+    steps_fingerprint TEXT,          -- 步骤清单指纹：恢复时校验 workflow 定义未变
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS events (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -121,6 +122,10 @@ class Store:
         cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(runs)").fetchall()}
         if "wake_trigger" not in cols:
             self.conn.execute("ALTER TABLE runs ADD COLUMN wake_trigger TEXT")
+            self._commit()
+        cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(runs)").fetchall()}
+        if "steps_fingerprint" not in cols:
+            self.conn.execute("ALTER TABLE runs ADD COLUMN steps_fingerprint TEXT")
             self._commit()
 
     def close(self) -> None:

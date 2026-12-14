@@ -135,22 +135,34 @@ class Workflow:
             logger.info("✔ 工作流完成（run_id=%s）", ctx.run_id)
         return ctx.run_id, ctx.state, "completed"
 
+    def _fingerprint(self) -> str:
+        """步骤清单指纹：步骤名序列的 hash——恢复时校验 workflow 定义未变。"""
+        return hashlib.sha256(
+            json.dumps([s.name for s in self.steps], ensure_ascii=False).encode()
+        ).hexdigest()[:16]
+
     def _load_or_create(self, store: Store, run_id: str | None, initial_state: dict) -> tuple[Context, bool]:
         """返回 (ctx, created)：created=True 表示新建 run，False 表示断点续跑。
 
-        恢复时校验 run 身份与状态：workflow_name 必须匹配（防止传错 workflow
-        或部署后步骤顺序变化导致错跳步骤），已完成的 run 拒绝重复恢复。
+        恢复时校验 run 身份与状态：workflow_name 与步骤清单指纹都必须匹配
+        （防止传错 workflow 或部署后步骤顺序变化导致错跳步骤），已完成的
+        run 拒绝重复恢复。活跃 run 期间 workflow 定义必须保持不变。
         """
         if run_id is not None:
             row = store.conn.execute(
-                "SELECT run_id, workflow_name, status, checkpoint FROM runs WHERE run_id=?",
-                (run_id,),
+                "SELECT run_id, workflow_name, status, checkpoint, steps_fingerprint "
+                "FROM runs WHERE run_id=?", (run_id,),
             ).fetchone()
             if row is not None:
                 if row["workflow_name"] != self.name:
                     raise ValueError(
                         f"run {run_id} 属于 workflow {row['workflow_name']!r}，"
                         f"不能由 {self.name!r} 恢复（workflow 不匹配）"
+                    )
+                if row["steps_fingerprint"] and row["steps_fingerprint"] != self._fingerprint():
+                    raise ValueError(
+                        f"run {run_id} 的步骤清单与当前 workflow 定义不一致，"
+                        f"拒绝恢复（活跃 run 期间 workflow 定义必须保持不变）"
                     )
                 if row["status"] == "completed":
                     raise ValueError(f"run {run_id} 已完成，不能重复恢复")
@@ -162,9 +174,10 @@ class Workflow:
         # 初始状态直接写入 checkpoint：第一步崩溃/失败后，恢复路径仍能拿到
         # 原始输入（Worker 恢复时不传 initial_state，不能依赖调用方再给一次）。
         store.conn.execute(
-            "INSERT INTO runs(run_id,workflow_name,status,checkpoint,created_at,updated_at)"
-            " VALUES(?,?,?,?,?,?)",
-            (run_id, self.name, "running", json.dumps(initial_state, ensure_ascii=False), now, now),
+            "INSERT INTO runs(run_id,workflow_name,status,checkpoint,steps_fingerprint,created_at,updated_at)"
+            " VALUES(?,?,?,?,?,?,?)",
+            (run_id, self.name, "running", json.dumps(initial_state, ensure_ascii=False),
+             self._fingerprint(), now, now),
         )
         store._commit()
         return Context(store=store, run_id=run_id, state=initial_state), True

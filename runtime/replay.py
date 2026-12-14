@@ -9,7 +9,9 @@
 - Temporal：Worker 拿完整 Event History **重放 workflow 代码**，在 await 点从历史取结果，
   由 History 驱动执行推进，并有非确定性检测；
 - 本模块：不重放代码，只做**快照重建**——从事件里已保存的 state_after 推导状态，
-  再与实际 checkpoint 做等价性校验，并用 idempotency key 序列做确定性检测。
+  再与实际 checkpoint 做等价性校验，并用 idempotency key 序列做「记录一致性校验」
+（事件与 step_executions 同一次执行留下的 key 对比，不重跑代码、不重算 key，
+因此只证明两份记录一致，不单独证明代码确定性）。
 
 验证：重建出的 state 必须等于运行时保存的 checkpoint——这是「History 是真相源」的等价性证明。
 """
@@ -73,7 +75,7 @@ def replay(store: Store, run_id: str) -> ReplayResult:
 
 
 def verify_replay(store: Store, run_id: str) -> dict[str, Any]:
-    """校验重建的 state == 实际 checkpoint，并做确定性 key 序列检测。
+    """校验重建的 state == 实际 checkpoint，并做 key 记录一致性校验。
 
     返回报告字典：ok / checkpoint_equal / deterministic / replay_state / actual_state / problems。
     """
@@ -96,14 +98,14 @@ def verify_replay(store: Store, run_id: str) -> dict[str, Any]:
             f"值不同={sorted(diff_keys)}"
         )
 
-    # 2. 确定性检测：事件里的 key 序列 == step_executions 里记录的 key 序列
+    # 2. key 记录一致性校验：事件里的 key 序列 == step_executions 里记录的 key 序列
     recorded = [r["idempotency_key"] for r in store.conn.execute(
         "SELECT idempotency_key FROM step_executions WHERE run_id=? "
         "ORDER BY id", (run_id,)
     ).fetchall() if r["idempotency_key"]]
     deterministic = result.step_keys == recorded
     if not deterministic:
-        problems.append(f"NonDeterminism：事件 key={result.step_keys} 记录 key={recorded}")
+        problems.append(f"key 记录不一致：事件 key={result.step_keys} 记录 key={recorded}")
 
     if not result.started:
         problems.append("事件流缺少 workflow_started，无法取得 initial_state")

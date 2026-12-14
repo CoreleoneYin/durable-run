@@ -5,10 +5,10 @@
 1. 崩溃恢复时间线：CRASH_AT=rebind_before_commit 注入崩溃 → 续跑，输出完整事件历史
 2. 事件流校验：seq 连续 / 步骤配对 / 无重复步骤 / 崩溃现场定位
 3. Replay 验证：
-   - 轨迹一致性：同输入重跑，事件类型序列是否一致（确定性测试）
+   - 轨迹一致性：同输入重跑，事件类型序列是否一致（同进程同输入复现检查）
    - 副作用重建：rebind 事件重建的换绑结果是否 == DB 终态
    - 事件快照重建：runtime/replay.py 从 Event History 纯函数式重建 state，
-     与实际 checkpoint 做等价性校验，并用 idempotency key 序列做确定性检测
+     与实际 checkpoint 做等价性校验，并用 idempotency key 序列做记录一致性校验
 """
 from __future__ import annotations
 
@@ -154,7 +154,7 @@ def main() -> None:
         type_ok, state_ok, replay_ok, n, avg_events = replay_consistency(tmp_path)
         print(f"  轨迹一致性（同输入重跑）: {type_ok}/{n - 1} = {type_ok / (n - 1) * 100:.0f}%")
         print(f"  副作用重建（rebind 事件 == DB 终态）: {state_ok}/{n} = {state_ok / n * 100:.0f}%")
-        print(f"  事件快照重建（重建 state == checkpoint，key 序列一致）: "
+        print(f"  事件快照重建（重建 state == checkpoint，key 记录一致）: "
               f"{replay_ok}/{n} = {replay_ok / n * 100:.0f}%")
         print(f"  平均每轮事件数: {avg_events}")
 
