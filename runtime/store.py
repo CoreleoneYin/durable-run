@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS runs (
     current_step      TEXT,
     checkpoint        TEXT,
     wake_trigger      TEXT,          -- 持久化唤醒源（timer/signal）：handler 已提交、run 待续跑
-    steps_fingerprint TEXT,          -- 步骤清单指纹：恢复时校验 workflow 定义未变
+    steps_fingerprint TEXT,          -- 步骤清单指纹：恢复时校验步骤名称与顺序未变
     created_at        TEXT NOT NULL,
     updated_at        TEXT NOT NULL
 );

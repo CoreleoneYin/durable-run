@@ -62,8 +62,8 @@ def replay(store: Store, run_id: str) -> ReplayResult:
         elif t == EventType.STEP_SUSPENDED:
             if "state_after" in payload:
                 state = dict(payload["state_after"])
-            # 挂起步骤的 key 不参与确定性比较：step_executions 只记录成功步骤，
-            # 挂起步骤没有可比的执行记录（此前会导致正常 waiting run 被误报 NonDeterminism）。
+            # 挂起步骤的 key 不参与比较：step_executions 只记录成功步骤，
+            # 挂起步骤没有可比的执行记录（此前会导致正常 waiting run 被误报 key 记录不一致）。
 
         elif t == EventType.WORKFLOW_COMPLETED:
             completed = True
@@ -77,7 +77,7 @@ def replay(store: Store, run_id: str) -> ReplayResult:
 def verify_replay(store: Store, run_id: str) -> dict[str, Any]:
     """校验重建的 state == 实际 checkpoint，并做 key 记录一致性校验。
 
-    返回报告字典：ok / checkpoint_equal / deterministic / replay_state / actual_state / problems。
+    返回报告字典：ok / checkpoint_equal / keys_consistent / replay_state / actual_state / problems。
     """
     result = replay(store, run_id)
     row = store.conn.execute(
@@ -103,8 +103,8 @@ def verify_replay(store: Store, run_id: str) -> dict[str, Any]:
         "SELECT idempotency_key FROM step_executions WHERE run_id=? "
         "ORDER BY id", (run_id,)
     ).fetchall() if r["idempotency_key"]]
-    deterministic = result.step_keys == recorded
-    if not deterministic:
+    keys_consistent = result.step_keys == recorded
+    if not keys_consistent:
         problems.append(f"key 记录不一致：事件 key={result.step_keys} 记录 key={recorded}")
 
     if not result.started:
@@ -113,9 +113,9 @@ def verify_replay(store: Store, run_id: str) -> dict[str, Any]:
         problems.append("run 已完成但事件流缺少 workflow_completed")
 
     return {
-        "ok": checkpoint_equal and deterministic and not problems,
+        "ok": checkpoint_equal and keys_consistent and not problems,
         "checkpoint_equal": checkpoint_equal,
-        "deterministic": deterministic,
+        "keys_consistent": keys_consistent,
         "replay_state": result.state,
         "actual_state": actual,
         "step_keys": result.step_keys,

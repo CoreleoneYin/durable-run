@@ -113,7 +113,7 @@ def replay_consistency(tmp: Path, n: int = 5) -> tuple[int, int, int, int, int]:
         if replayed == actual and len(replayed) == 3:
             state_ok += 1
 
-        # 真正的 replay：从 Event History 纯函数式重建 state，与 checkpoint 做等价性校验
+        # 事件快照重建：从 Event History 纯函数式重建 state，与 checkpoint 做等价性校验
         report = verify_replay(store, run_id)
         if report["ok"]:
             replay_ok += 1
