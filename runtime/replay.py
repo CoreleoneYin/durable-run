@@ -1,15 +1,17 @@
-"""真正的 Replay：从 Event History 纯函数式重建状态（参考 Temporal）。
+"""事件快照重建与一致性校验（借鉴 Temporal 的 Replay 思想）。
 
 与「断点续跑」的区别：
 - 断点续跑：从 runs.checkpoint 快照恢复，继续**执行**业务代码（会调 LLM、改数据库）；
-- replay：只读 events 表，**不执行任何业务代码、不调 LLM、不碰业务表**，
-  把历史中的 step 结果逐个「喂回」重建出当时的 state。
+- 本模块：只读 events 表，**不执行任何业务代码、不调 LLM、不碰业务表**，
+  把历史中每个 STEP_SUCCEEDED/SUSPENDED 事件的 state_after 快照「喂回」，重建出当时的 state。
 
-Temporal 的对应概念：Worker 拿到完整 Event History 后重放 workflow 代码，
-在每个关键点从历史取结果（Activity/Timer/Signal），而不是重新执行副作用。
-本模块是其最小落地：History 由 events 表承担，step output 存在 STEP_SUCCEEDED 事件的 payload 里。
+与 Temporal Replay 的差别（诚实边界）：
+- Temporal：Worker 拿完整 Event History **重放 workflow 代码**，在 await 点从历史取结果，
+  由 History 驱动执行推进，并有非确定性检测；
+- 本模块：不重放代码，只做**快照重建**——从事件里已保存的 state_after 推导状态，
+  再与实际 checkpoint 做等价性校验，并用 idempotency key 序列做确定性检测。
 
-验证：replay 出的 state 必须等于运行时保存的 checkpoint——这是「History 是真相源」的等价性证明。
+验证：重建出的 state 必须等于运行时保存的 checkpoint——这是「History 是真相源」的等价性证明。
 """
 from __future__ import annotations
 

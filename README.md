@@ -19,7 +19,7 @@
 | 34 用例 × 6 大类 | `python3 eval/bench.py` | **34/34 = 100%** |
 | 崩溃恢复一致率 | `python3 eval/crash_recovery.py` | 4 注入点 × 5 轮，全 **5/5** |
 | 三版本对照 | `python3 eval/compare.py` | 可靠率 **V0 20% → V1 40% → V2 100%** |
-| 真 Replay（事件重建 == checkpoint） | `python3 eval/replay.py` | 状态等价 + 确定性检测 **5/5** |
+| 事件快照重建一致性校验 | `python3 eval/replay.py` | 重建 state == checkpoint + key 序列确定性 **5/5** |
 | LLM 判断错误 vs 运行时兜底 | `python3 eval/llm_robustness.py` | 同样错误注入，正确率 naive **20%** → V2 **100%**；每正确结果 LLM 调用 naive **10 次** vs V2 **4 次** |
 | LLM 成本/延迟透明化 | `runtime/metrics.py`（bench 输出汇总）| 34 用例共 49 次调用、8.2k token、$0.0029（mock 估算） |
 
@@ -98,7 +98,7 @@ make test        # 单元测试（13 条）
 make bench       # 34 用例评测 + LLM 成本汇总
 make compare     # 三版本对照（约 40 秒）
 make crash       # 崩溃恢复一致率
-make replay      # 真 Replay 验证
+make replay      # 事件重建一致性校验
 make worker      # 无人值守 Worker 演示
 make robustness  # LLM 错误 vs 运行时兜底
 make lint        # pyright 类型检查

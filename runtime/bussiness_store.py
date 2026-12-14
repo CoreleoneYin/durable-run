@@ -209,6 +209,21 @@ class BussinessStore(Store):
         self._commit()
 
     # ---- 审批 ----
+    def resubmit_approval(self, task_id: str, approvers: dict | None = None) -> str:
+        """用户重提入口：打回后（任务 0）重新提交审批——新建审批流并绑定原任务（0→3）。
+
+        与 create_approval_flow 的区别：这里同时完成任务状态迁移，是 workflow 之外
+        提供给用户层的唯一重提 API。
+        """
+        row = self.get_task(task_id)
+        if row is None:
+            raise ValueError(f"task not found: {task_id}")
+        if TaskStatus(row["status"]) != TaskStatus.CREATED:
+            raise ValueError(f"任务 {task_id} 不在可编辑状态（{row['status']}），不能重提")
+        flow_id = self.create_approval_flow(task_id, approvers)
+        self.set_task_status(task_id, TaskStatus.APPROVING)
+        return flow_id
+
     def create_approval_flow(self, task_id: str, approvers: dict | None = None) -> str:
         # 幂等约束 #2：一个任务同一时刻只绑一条 active 审批流
         existing = self.conn.execute(

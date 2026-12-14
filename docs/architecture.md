@@ -11,7 +11,7 @@ graph TB
         bench["bench.py<br/>30 数据化用例（CaseSpec）"]
         compare["compare.py<br/>V0/V1/V2 三版本对照"]
         crash["crash_recovery.py<br/>崩溃恢复一致率"]
-        replay["replay.py<br/>事件时间线 + 真 Replay 等价校验"]
+        replay["replay.py<br/>事件时间线 + 快照重建一致性校验"]
         solvers["solvers/<br/>V0 内存 / V1 checkpoint 朴素实现"]
     end
 
@@ -94,7 +94,7 @@ graph LR
         validator["_validate_plan<br/>业务校验（本人/同组）"]
         fsm["三套状态机<br/>任务 0-6 / async_task 0-5 / 审批"]
         txn["事务换绑<br/>0→1→2 与业务 UPDATE 同事务"]
-        approve["审批 / 定时器 / 挂起<br/>+1/+2、48h 超时、越权校验"]
+        approve["审批 / 定时器 / 挂起<br/>+1/+2、超时拒绝(demo 60s/规格 48h)、越权校验"]
         comp["补偿<br/>BPM 拒绝/超时 → 撤销换绑"]
         retry["失败重试<br/>0→1→3 → retry_count+1 → 重试 ≤3"]
     end
@@ -123,7 +123,7 @@ graph LR
 | 主动取消 / 超期撤销 | `cancel_task` / `expire_task`（→6 级联） | bench S01/S02 |
 | 越权审批 | `approval_flows.approvers` 校验 | bench S03 |
 | 故障注入 | `faults.crash_if`（os._exit 137）/ `fail_if` | crash_recovery / compare |
-| 事件溯源 + 真 Replay | `trace.py` + `replay.py`（从 Event History 纯函数重建 state，与 checkpoint 等价校验 + key 序列确定性检测）| replay.py |
+| 事件溯源 + 快照重建校验 | `trace.py` + `replay.py`（从 Event History 纯函数重建 state，与 checkpoint 等价校验 + key 序列确定性检测）| replay.py |
 
 ## 5. 可靠性数字（可复现）
 
@@ -132,7 +132,7 @@ graph LR
 | 34 用例评测 | `python3 eval/bench.py` | 34/34 = 100% |
 | 崩溃恢复一致率 | `python3 eval/crash_recovery.py` | 4 注入点 × 5 轮 = 5/5 |
 | 三版本对照 | `python3 eval/compare.py` | V0 20% → V1 40% → V2 100% |
-| 真 Replay（事件重建 == checkpoint） | `python3 eval/replay.py` | 状态等价 + 确定性检测 5/5 |
+| 事件快照重建一致性校验 | `python3 eval/replay.py` | 重建 state == checkpoint + key 序列确定性 5/5 |
 | LLM 判断错误 vs 运行时兜底 | `python3 eval/llm_robustness.py` | 同样错误注入，naive 20% → V2 100%；每正确结果调用 10 vs 4 次 |
 | LLM 成本/延迟透明化 | `runtime/metrics.py`（bench 汇总）| 34 用例 49 次调用、$0.0027（mock 估算，相对对比）|
 

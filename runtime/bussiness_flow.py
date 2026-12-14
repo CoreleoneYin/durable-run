@@ -32,6 +32,7 @@ def _bs(ctx: Context) -> BussinessStore:
 
 
 def _timeout_sec() -> float:
+    """审批超时秒数。业务规格 48h；demo 默认 60s，可用 APPROVAL_TIMEOUT_SEC 覆盖。"""
     return float(os.environ.get("APPROVAL_TIMEOUT_SEC", "60"))
 
 

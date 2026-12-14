@@ -46,27 +46,44 @@ def _est_tokens(text: str) -> int:
 
 
 class LLMClient:
+    """LLM 客户端，两种模式（显式配置）：
+
+    - demo（默认）：无 key / 调用失败时回退 mock_output，保证离线可跑、评测可复现；
+    - strict（LLM_STRICT=1）：无 key 或调用失败直接抛 RuntimeError，
+      不把 fallback 伪装成正常输出——接真实业务时使用。
+    """
+
     def __init__(
         self,
         base_url: str | None = None,
         api_key: str | None = None,
         model: str | None = None,
+        strict: bool | None = None,
     ):
         self.base_url = (base_url or os.environ.get("LLM_BASE_URL", "https://api.deepseek.com")).rstrip("/")
         self.api_key = api_key or os.environ.get("LLM_API_KEY", "")
         self.model = model or os.environ.get("LLM_MODEL_ID", "deepseek-flash")
+        self.strict = strict if strict is not None else os.environ.get("LLM_STRICT", "") == "1"
 
     @property
     def available(self) -> bool:
         return bool(self.api_key)
 
+    def _fallback_or_raise(self, start: float, fallback: dict, error: str,
+                           system: str, user: str) -> tuple[dict, dict]:
+        """demo 模式回退 mock；strict 模式抛错（fallback 不能被当作正常输出）。"""
+        if self.strict:
+            raise RuntimeError(f"LLM 调用失败且 strict 模式不允许回退 mock：{error}")
+        return fallback, self._meta(start, mock=True, error=error,
+                                    prompt_tokens=_est_tokens(system + user),
+                                    completion_tokens=_est_tokens(json.dumps(fallback, ensure_ascii=False)))
+
     def chat_json_traced(self, system: str, user: str, mock_output: dict | None = None) -> tuple[dict, dict]:
-        """请求 LLM 返回 JSON；无 key 或失败时回退 mock_output。返回 (output, meta)。"""
+        """请求 LLM 返回 JSON；无 key 或失败时按模式回退 mock_output 或抛错。返回 (output, meta)。"""
         start = time.monotonic()
         fallback = mock_output if mock_output is not None else {}
         if not self.available:
-            return fallback, self._meta(start, mock=True, prompt_tokens=_est_tokens(system + user),
-                                        completion_tokens=_est_tokens(json.dumps(fallback, ensure_ascii=False)))
+            return self._fallback_or_raise(start, fallback, "no_api_key", system, user)
 
         payload = {
             "model": self.model,
@@ -99,23 +116,15 @@ class LLMClient:
                                       completion_tokens=completion_tokens)
         except urllib.error.HTTPError as e:
             # 服务端拒绝：key 失效(401) / 限流(429) / 服务端错误(5xx)
-            return fallback, self._meta(start, mock=True, error=f"http_{e.code}",
-                                        prompt_tokens=_est_tokens(system + user),
-                                        completion_tokens=_est_tokens(json.dumps(fallback, ensure_ascii=False)))
+            return self._fallback_or_raise(start, fallback, f"http_{e.code}", system, user)
         except urllib.error.URLError as e:
             # 网络层失败：DNS / 连接拒绝 / 超时
-            return fallback, self._meta(start, mock=True, error=f"network_{type(e.reason).__name__}",
-                                        prompt_tokens=_est_tokens(system + user),
-                                        completion_tokens=_est_tokens(json.dumps(fallback, ensure_ascii=False)))
+            return self._fallback_or_raise(start, fallback, f"network_{type(e.reason).__name__}", system, user)
         except (json.JSONDecodeError, KeyError, IndexError, TypeError) as e:
             # 响应解析失败：非 JSON / 缺字段 / 结构不符
-            return fallback, self._meta(start, mock=True, error=f"parse_{type(e).__name__}",
-                                        prompt_tokens=_est_tokens(system + user),
-                                        completion_tokens=_est_tokens(json.dumps(fallback, ensure_ascii=False)))
+            return self._fallback_or_raise(start, fallback, f"parse_{type(e).__name__}", system, user)
         except Exception as e:  # noqa: BLE001 —— 兜底：任何未知错误也不让流程崩
-            return fallback, self._meta(start, mock=True, error=f"unknown_{type(e).__name__}",
-                                        prompt_tokens=_est_tokens(system + user),
-                                        completion_tokens=_est_tokens(json.dumps(fallback, ensure_ascii=False)))
+            return self._fallback_or_raise(start, fallback, f"unknown_{type(e).__name__}", system, user)
 
     def chat_json_checked(
         self,

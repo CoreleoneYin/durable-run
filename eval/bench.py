@@ -231,8 +231,7 @@ CASES: list[CaseSpec] = [
                  {"call": "set_task_status", "args": ["$tid", 3]},
                  {"call": "reject_level", "args": ["$fid1", 1, "mgr1", "重做"]},
                  {"call": "set_task_status", "args": ["$tid", 0]},
-                 {"call": "create_approval_flow", "args": ["$tid"], "out": "fid2"},
-                 {"call": "set_task_status", "args": ["$tid", 3]},
+                 {"call": "resubmit_approval", "args": ["$tid"], "out": "fid2"},  # 用户重提入口
              ]}),
              Expect(custom="resubmit")),
     CaseSpec("H04", "人工审批", "APP 审批超时自动拒绝", SET,

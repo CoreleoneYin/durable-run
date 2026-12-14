@@ -52,11 +52,12 @@ def scenario_happy(store: Store) -> None:
 
 
 def scenario_timeout(store: Store) -> None:
-    print("\n===== 场景 2：APP 审批 48h 超时自动拒绝 =====")
+    print("\n===== 场景 2：APP 审批超时自动拒绝 =====")
+    print("（业务规格 48h；demo 默认 60s，可用 APPROVAL_TIMEOUT_SEC 配置）")
     wf = Workflow("sales_reassignment", WORKFLOW_STEPS)
     run_id, state, status = wf.run(store, initial_state={"instruction": "把 S1 名下客户分配掉"})
     assert status == "waiting"
-    # 模拟 48h 到期：持久化定时器触发 + 审批流超时
+    # 模拟超时到期：持久化定时器触发 + 审批流超时
     timer = store.conn.execute(
         "SELECT * FROM timers WHERE run_id=? AND status='pending'", (run_id,)
     ).fetchone()

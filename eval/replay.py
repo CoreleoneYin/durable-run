@@ -7,7 +7,7 @@
 3. Replay 验证：
    - 轨迹一致性：同输入重跑，事件类型序列是否一致（确定性测试）
    - 副作用重建：rebind 事件重建的换绑结果是否 == DB 终态
-   - 真 Replay：runtime/replay.py 从 Event History 纯函数式重建 state，
+   - 事件快照重建：runtime/replay.py 从 Event History 纯函数式重建 state，
      与实际 checkpoint 做等价性校验，并用 idempotency key 序列做确定性检测
 """
 from __future__ import annotations
@@ -154,7 +154,7 @@ def main() -> None:
         type_ok, state_ok, replay_ok, n, avg_events = replay_consistency(tmp_path)
         print(f"  轨迹一致性（同输入重跑）: {type_ok}/{n - 1} = {type_ok / (n - 1) * 100:.0f}%")
         print(f"  副作用重建（rebind 事件 == DB 终态）: {state_ok}/{n} = {state_ok / n * 100:.0f}%")
-        print(f"  真 Replay（事件重建 state == checkpoint，key 序列一致）: "
+        print(f"  事件快照重建（重建 state == checkpoint，key 序列一致）: "
               f"{replay_ok}/{n} = {replay_ok / n * 100:.0f}%")
         print(f"  平均每轮事件数: {avg_events}")
 
