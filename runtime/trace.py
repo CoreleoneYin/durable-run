@@ -48,7 +48,7 @@ def emit(store, run_id: str, type_: EventType, payload: dict | None = None,
         (run_id, seq, type_, json.dumps(payload, ensure_ascii=False), _utcnow()),
     )
     if commit:
-        store.conn.commit()
+        store._commit()
     return seq
 
 

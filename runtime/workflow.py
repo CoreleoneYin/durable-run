@@ -73,36 +73,41 @@ class Workflow:
             key = hashlib.sha256(
                 (step.name + json.dumps(ctx.state, sort_keys=True, ensure_ascii=False)).encode()
             ).hexdigest()[:16]
-            emit(store, ctx.run_id, EventType.STEP_STARTED,
-                 {"step": step.name, "key": key}, commit=False)
-            try:
-                output = step.run(ctx)
-            except Suspend as s:
-                emit(store, ctx.run_id, EventType.STEP_SUSPENDED,
-                     {"step": step.name, "wait": s.wait_name, "key": key,
+            # 单步事务：业务副作用 + 事件 + checkpoint 原子提交。
+            # 崩溃/异常时全部回滚，恢复时从上一 checkpoint 干净重跑（恰好一次的根基）。
+            with store.transaction():
+                emit(store, ctx.run_id, EventType.STEP_STARTED,
+                     {"step": step.name, "key": key}, commit=False)
+                state_before = dict(ctx.state)  # 执行前快照（input 语义）
+                try:
+                    output = step.run(ctx)
+                except Suspend as s:
+                    emit(store, ctx.run_id, EventType.STEP_SUSPENDED,
+                         {"step": step.name, "wait": s.wait_name, "key": key,
+                          "state_after": dict(ctx.state)}, commit=False)
+                    self._suspend(ctx, s.wait_name)
+                    if verbose:
+                        logger.info("⏸ 挂起：等待 %s", s.wait_name)
+                    return ctx.run_id, ctx.state, "waiting"
+                except Exception as e:
+                    emit(store, ctx.run_id, EventType.STEP_FAILED,
+                         {"step": step.name, "error": f"{type(e).__name__}: {e}", "key": key},
+                         commit=False)
+                    raise
+                # 先合并输出，再写事件与 checkpoint：保证恢复后的 state 与运行中一致
+                ctx.state[step.name] = output
+                emit(store, ctx.run_id, EventType.STEP_SUCCEEDED,
+                     {"step": step.name, "output": output, "key": key,
                       "state_after": dict(ctx.state)}, commit=False)
-                self._suspend(ctx, s.wait_name)
-                if verbose:
-                    logger.info("⏸ 挂起：等待 %s", s.wait_name)
-                return ctx.run_id, ctx.state, "waiting"
-            except Exception as e:
-                emit(store, ctx.run_id, EventType.STEP_FAILED,
-                     {"step": step.name, "error": f"{type(e).__name__}: {e}", "key": key})
-                raise
-            # state_after 取执行后的 ctx.state（含业务函数写入的字段），
-            # 与 _record_step 写入 checkpoint 的内容完全一致。
-            emit(store, ctx.run_id, EventType.STEP_SUCCEEDED,
-                 {"step": step.name, "output": output, "key": key,
-                  "state_after": dict(ctx.state)}, commit=False)
-            self._record_step(ctx, step.name, output, key)
-            ctx.state[step.name] = output
+                self._record_step(ctx, step.name, output, key, state_before)
+            # with 退出：单步事务提交
 
-        store.conn.execute(
-            "UPDATE runs SET status='completed', updated_at=? WHERE run_id=?",
-            (utcnow(), ctx.run_id),
-        )
-        emit(store, ctx.run_id, EventType.WORKFLOW_COMPLETED, {}, commit=False)
-        store.conn.commit()
+        with store.transaction():
+            store.conn.execute(
+                "UPDATE runs SET status='completed', updated_at=? WHERE run_id=?",
+                (utcnow(), ctx.run_id),
+            )
+            emit(store, ctx.run_id, EventType.WORKFLOW_COMPLETED, {}, commit=False)
         if verbose:
             logger.info("✔ 工作流完成（run_id=%s）", ctx.run_id)
         return ctx.run_id, ctx.state, "completed"
@@ -124,22 +129,24 @@ class Workflow:
             " VALUES(?,?,?,?,?)",
             (run_id, self.name, "running", now, now),
         )
-        store.conn.commit()
+        store._commit()
         return Context(store=store, run_id=run_id, state=initial_state), True
 
-    def _record_step(self, ctx: Context, step_name: str, output: Any, key: str) -> None:
+    def _record_step(self, ctx: Context, step_name: str, output: Any, key: str,
+                     state_before: dict | None = None) -> None:
         now = utcnow()
+        input_state = state_before if state_before is not None else dict(ctx.state)
         ctx.store.conn.execute(
             "INSERT INTO step_executions(run_id,step_name,status,input,output,idempotency_key,started_at,completed_at)"
             " VALUES(?,?,?,?,?,?,?,?)",
-            (ctx.run_id, step_name, "succeeded", json.dumps(ctx.state, ensure_ascii=False),
+            (ctx.run_id, step_name, "succeeded", json.dumps(input_state, ensure_ascii=False),
              json.dumps(output, ensure_ascii=False), key, now, now),
         )
         ctx.store.conn.execute(
             "UPDATE runs SET current_step=?, checkpoint=?, updated_at=? WHERE run_id=?",
             (step_name, json.dumps(ctx.state, ensure_ascii=False), now, ctx.run_id),
         )
-        ctx.store.conn.commit()
+        ctx.store._commit()  # 事务内 no-op，由 transaction() 统一提交
 
     def _suspend(self, ctx: Context, wait_name: str) -> None:
         now = utcnow()
@@ -147,4 +154,4 @@ class Workflow:
             "UPDATE runs SET status='waiting', checkpoint=?, updated_at=? WHERE run_id=?",
             (json.dumps(ctx.state, ensure_ascii=False), now, ctx.run_id),
         )
-        ctx.store.conn.commit()
+        ctx.store._commit()  # 事务内 no-op，由 transaction() 统一提交

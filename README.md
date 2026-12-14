@@ -8,7 +8,7 @@
 
 ## 三句话（简历向）
 
-1. **做了什么**：从零实现 Durable Agent Runtime 的核心机制——checkpoint 断点续跑、事务恰好一次、三套状态机、HITL 挂起恢复、失败重试、补偿（saga）、事件溯源，不依赖 Temporal / LangGraph。
+1. **做了什么**：从零实现 Durable Agent Runtime 的核心机制——checkpoint 断点续跑、单步事务（业务副作用+事件+checkpoint 原子提交）、三套状态机、HITL 挂起恢复、失败重试、补偿（saga）、事件溯源，不依赖 Temporal / LangGraph。
 2. **怎么证明**：搭了完整证明层——30 用例评测、三版本对照、故障注入、确定性重放，用数字而非嘴说可靠性。
 3. **业务抓手**：用真实 B 端「离职销售客户再分配」场景（已脱敏）做验证载体：两级审批、事务换绑、失败重试、补偿撤销，三套状态机对应真实系统的三张表。
 
@@ -36,7 +36,7 @@
 | 痛点 | 朴素 agent 的后果 | DurableRun 的解法 |
 |---|---|---|
 | 不持久 | 进程一崩，任务状态全丢、从头再来 | 每步 checkpoint 持久化，重启后从断点续跑 |
-| 重复执行 | 崩溃重试导致**重复换绑客户** | 状态机 + 唯一约束 + 事务，恰好一次副作用 |
+| 重复执行 | 崩溃重试导致**重复换绑客户** | 单步事务（副作用+事件+checkpoint 原子）+ 状态机，DB 内恰好一次副作用 |
 | 不可控 | 不能暂停/取消/等审批 | 状态机 + signal/timer + 无人值守 Worker + 补偿（saga）|
 | 不可证 | 只能肉眼看最终答案 | 故障注入 + 确定性评分 + 回放对比 |
 
@@ -173,7 +173,7 @@ runtime 是领域无关的内核，业务只是验证载体。接入新业务只
 | `bussiness_store.py` | 业务表 + 实体方法 | 业务表 schema + 事务/审批/补偿方法 |
 | `bussiness_flow.py` | 业务 activity + 步骤清单 | 11 个步骤函数换成新业务的步骤 |
 
-其余全部复用：workflow 执行引擎、checkpoint/断点、事务恰好一次、durable timer/signal、无人值守 Worker、事件溯源与 Replay、Pydantic 输出校验、故障注入与整套评测框架（harness 的用例只需换数据）。
+其余全部复用：workflow 执行引擎、checkpoint/断点、单步事务（DB 内恰好一次）、durable timer/signal、无人值守 Worker、事件溯源与 Replay、Pydantic 输出校验、故障注入与整套评测框架（harness 的用例只需换数据）。
 
 ## 参考项目
 

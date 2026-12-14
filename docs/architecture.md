@@ -112,7 +112,7 @@ graph LR
 | 机制 | 实现 | 验证（eval） |
 |---|---|---|
 | 断点续跑 | `workflow.py`（checkpoint + current_step） | bench N03 / I01-I05 |
-| 恰好一次副作用 | `store.execute_rebind`（事务）+ 状态机 | P3、P5 T、P6 对照 |
+| DB 内恰好一次副作用 | 单步事务：业务副作用+事件+checkpoint 原子提交（`store.transaction()`）+ 状态机 | P3、P5 T、P6 对照 |
 | 状态机迁移校验 | `state.py`（assert_transition） | 单测 6 条 + bench B/H/S |
 | 幂等约束 #1/#2 | `bpm_flows` 部分唯一索引 / `approval_flows` 校验 | bench B04/B05 |
 | HITL 挂起恢复 | `Suspend` + `runs.status=waiting` + signal | bench N02/H、hitl_flow |

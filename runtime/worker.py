@@ -51,27 +51,36 @@ class Worker:
             self.stats.polls += 1
             resumed: set[str] = set()
 
-            # 1) 到期的 durable timer：执行 type 对应动作 → 标记 fired → 续跑
+            # 1) 到期的 durable timer：只处理仍等待中的 run（stale timer 直接作废），
+            #    handler 副作用 + fire 标记在同一事务——崩溃后不会「执行了却没标记」。
+            waiting_runs = {r["run_id"] for r in self.store.conn.execute(
+                "SELECT run_id FROM runs WHERE status='waiting'"
+            ).fetchall()}
             for timer in self.store.due_timers():
                 handler = self.timer_handlers.get(timer["type"])
                 if handler is None:
                     continue  # 未注册的 timer 类型不处理（留给其它 worker/业务）
+                if timer["run_id"] not in waiting_runs:
+                    # 审批已有终态 / run 已结束：stale timer，直接作废不再执行 handler
+                    self.store.fire_timer(timer["id"])
+                    continue
                 payload = json.loads(timer["payload"] or "{}")
                 try:
-                    handler(self.store, payload)
-                    self.store.fire_timer(timer["id"])
-                    emit(self.store, timer["run_id"], EventType.WORKFLOW_RESUMED,
-                         {"trigger": "timer", "timer_type": timer["type"], "at": utcnow()})
+                    with self.store.transaction():
+                        handler(self.store, payload)
+                        self.store.fire_timer(timer["id"])
+                        emit(self.store, timer["run_id"], EventType.WORKFLOW_RESUMED,
+                             {"trigger": "timer", "timer_type": timer["type"], "at": utcnow()},
+                             commit=False)
                     resumed.add(timer["run_id"])
                     self.stats.timers_fired += 1
                 except Exception:
                     self.stats.errors += 1
 
-            # 2) 等待中的 run + 未消费的 signal：执行 name 对应动作 → 标记消费 → 续跑
-            waiting = self.store.conn.execute(
+            # 2) 等待中的 run + 未消费的 signal：handler 副作用 + 消费标记同事务
+            for row in self.store.conn.execute(
                 "SELECT run_id FROM runs WHERE status='waiting'"
-            ).fetchall()
-            for row in waiting:
+            ).fetchall():
                 run_id = row["run_id"]
                 for sig in self.store.pending_signals(run_id):
                     handler = self.signal_handlers.get(sig["signal_name"])
@@ -79,10 +88,12 @@ class Worker:
                         continue
                     payload = json.loads(sig["payload"] or "{}")
                     try:
-                        handler(self.store, run_id, payload)
-                        self.store.consume_signal(sig["id"])
-                        emit(self.store, run_id, EventType.WORKFLOW_RESUMED,
-                             {"trigger": "signal", "signal": sig["signal_name"], "at": utcnow()})
+                        with self.store.transaction():
+                            handler(self.store, run_id, payload)
+                            self.store.consume_signal(sig["id"])
+                            emit(self.store, run_id, EventType.WORKFLOW_RESUMED,
+                                 {"trigger": "signal", "signal": sig["signal_name"], "at": utcnow()},
+                                 commit=False)
                         resumed.add(run_id)
                         self.stats.signals_consumed += 1
                     except Exception:

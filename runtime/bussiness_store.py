@@ -98,7 +98,7 @@ class BussinessStore(Store):
             " VALUES(?,?,?,?,?,?)",
             (task_id, int(TaskStatus.CREATED), json.dumps(payload, ensure_ascii=False), deadline, now, now),
         )
-        self.conn.commit()
+        self._commit()
         return task_id
 
     def set_task_status(self, task_id: str, target: TaskStatus) -> None:
@@ -110,7 +110,7 @@ class BussinessStore(Store):
             "UPDATE tasks SET status=?, updated_at=? WHERE task_id=?",
             (int(target), utcnow(), task_id),
         )
-        self.conn.commit()
+        self._commit()
 
     def get_task(self, task_id: str):
         return self.conn.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
@@ -155,7 +155,7 @@ class BussinessStore(Store):
             " VALUES(?,?,?,?,?,?,?,?,?)",
             (aid, task_id, task_type, int(AsyncTaskStatus.HOLD), 0, 0, json.dumps(payload, ensure_ascii=False), now, now),
         )
-        self.conn.commit()
+        self._commit()
         return aid
 
     def set_async_status(self, aid: str, target: AsyncTaskStatus, commit: bool = True) -> None:
@@ -168,7 +168,7 @@ class BussinessStore(Store):
             (int(target), utcnow(), aid),
         )
         if commit:
-            self.conn.commit()
+            self._commit()
 
     def get_async_task(self, aid: str):
         return self.conn.execute("SELECT * FROM async_tasks WHERE async_task_id=?", (aid,)).fetchone()
@@ -202,7 +202,7 @@ class BussinessStore(Store):
             "UPDATE async_tasks SET status=?, retry_count=retry_count+1, updated_at=? WHERE async_task_id=?",
             (int(AsyncTaskStatus.FAILED), utcnow(), aid),
         )
-        self.conn.commit()
+        self._commit()
 
     # ---- 审批 ----
     def create_approval_flow(self, task_id: str, approvers: dict | None = None) -> str:
@@ -222,7 +222,7 @@ class BussinessStore(Store):
         )
         self.conn.execute("UPDATE tasks SET current_flow_id=?, updated_at=? WHERE task_id=?",
                           (flow_id, now, task_id))
-        self.conn.commit()
+        self._commit()
         return flow_id
 
     def approve_level(self, flow_id: str, level: int, approver: str) -> None:
@@ -239,7 +239,7 @@ class BussinessStore(Store):
             (flow_id, level, approver, "approved", utcnow()),
         )
         self.conn.execute("UPDATE approval_flows SET current_level=? WHERE flow_id=?", (level + 1, flow_id))
-        self.conn.commit()
+        self._commit()
 
     def reject_level(self, flow_id: str, level: int, approver: str, reason: str) -> None:
         self.conn.execute(
@@ -248,11 +248,11 @@ class BussinessStore(Store):
             (flow_id, level, approver, "rejected", reason, utcnow()),
         )
         self.conn.execute("UPDATE approval_flows SET status='rejected' WHERE flow_id=?", (flow_id,))
-        self.conn.commit()
+        self._commit()
 
     def set_flow_status(self, flow_id: str, status: str) -> None:
         self.conn.execute("UPDATE approval_flows SET status=? WHERE flow_id=?", (status, flow_id))
-        self.conn.commit()
+        self._commit()
 
     def get_flow_status(self, flow_id: str) -> str:
         row = self.conn.execute("SELECT status FROM approval_flows WHERE flow_id=?", (flow_id,)).fetchone()
@@ -267,13 +267,13 @@ class BussinessStore(Store):
             " VALUES(?,?,?,?,?)",
             (bpm_id, salesperson_id, "held", now, now),
         )
-        self.conn.commit()
+        self._commit()
         return bpm_id
 
     def set_bpm_status(self, bpm_id: str, status: str) -> None:
         self.conn.execute("UPDATE bpm_flows SET status=?, updated_at=? WHERE bpm_id=?",
                           (status, utcnow(), bpm_id))
-        self.conn.commit()
+        self._commit()
 
     def get_bpm_status(self, bpm_id: str) -> str:
         row = self.conn.execute("SELECT status FROM bpm_flows WHERE bpm_id=?", (bpm_id,)).fetchone()
@@ -286,7 +286,7 @@ class BussinessStore(Store):
             " VALUES(?,?,?,?)",
             (customer_id, from_sales, None, "bound"),
         )
-        self.conn.commit()
+        self._commit()
 
     # ---- 换绑执行：状态更新 + 业务换绑 在同一事务 ----
     def execute_rebind(self, aid: str, mapping: dict[str, str], run_id: str | None = None) -> None:
@@ -302,8 +302,9 @@ class BussinessStore(Store):
         assert_transition(
             AsyncTaskStatus(row["status"]), AsyncTaskStatus.RUNNING, ASYNC_TASK_TRANSITIONS, "async_task"
         )
-        # 注意：用 sqlite3 隐式事务（第一条 DML 起、commit/rollback 止），
-        # 不使用显式 BEGIN——外层 trace 事件可能已开启隐式事务（不能嵌套 BEGIN）。
+        # 用 SAVEPOINT 做局部回滚：本方法的失败只回滚自己的写入，
+        # 不影响外层 workflow 的单步事务（业务副作用 + 事件 + checkpoint）。
+        self.conn.execute("SAVEPOINT rebind_sp")
         try:
             self.conn.execute("UPDATE async_tasks SET status=?, updated_at=? WHERE async_task_id=?",
                               (int(AsyncTaskStatus.RUNNING), utcnow(), aid))
@@ -324,11 +325,14 @@ class BussinessStore(Store):
             crash_if("rebind_before_commit")  # 故障注入点：业务换绑后、提交前崩溃
             self.conn.execute("UPDATE async_tasks SET status=?, updated_at=? WHERE async_task_id=?",
                               (int(AsyncTaskStatus.SUCCEEDED), utcnow(), aid))
-            self.conn.commit()
+            self.conn.execute("RELEASE rebind_sp")
+            self._commit()
         except ActivityFailed:
-            self.conn.rollback()
+            self.conn.execute("ROLLBACK TO rebind_sp")
+            self.conn.execute("RELEASE rebind_sp")
             self.mark_async_failed(aid)  # 0→1→3 + retry_count+1
             raise
         except Exception:
-            self.conn.rollback()
+            self.conn.execute("ROLLBACK TO rebind_sp")
+            self.conn.execute("RELEASE rebind_sp")
             raise

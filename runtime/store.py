@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -80,14 +81,39 @@ class Store:
         self.lock = threading.RLock()
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.executescript(SCHEMA)
+        self._tx_depth = 0  # transaction() 嵌套深度；0=自动提交
         self._migrate()
+
+    def _commit(self) -> None:
+        """事务内调用降级为 no-op；事务外正常提交。所有写方法都应调用它而非 conn.commit()。"""
+        if self._tx_depth == 0:
+            self.conn.commit()
+
+    @contextmanager
+    def transaction(self):
+        """把一组写操作（业务副作用 + 事件 + checkpoint）纳入同一个 SQLite 事务。
+
+        嵌套时只有最外层提交/回滚。异常时回滚——业务提交与 checkpoint 提交
+        从此原子，消除「业务已提交、checkpoint 未写」的崩溃窗口。
+        """
+        self._tx_depth += 1
+        try:
+            yield
+            if self._tx_depth == 1:
+                self.conn.commit()
+        except BaseException:
+            if self._tx_depth == 1:
+                self.conn.rollback()
+            raise
+        finally:
+            self._tx_depth -= 1
 
     def _migrate(self) -> None:
         """旧库缺列时幂等补齐（CREATE TABLE IF NOT EXISTS 不会给已存在的表加列）。"""
         cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(signals)").fetchall()}
         if "consumed" not in cols:
             self.conn.execute("ALTER TABLE signals ADD COLUMN consumed INTEGER NOT NULL DEFAULT 0")
-            self.conn.commit()
+            self._commit()
 
     def close(self) -> None:
         self.conn.close()
@@ -98,7 +124,7 @@ class Store:
             "INSERT INTO timers(run_id,fire_at,type,payload,status) VALUES(?,?,?,?,?)",
             (run_id, fire_at, type_, json.dumps(payload, ensure_ascii=False), "pending"),
         )
-        self.conn.commit()
+        self._commit()
         assert cur.lastrowid is not None  # INSERT 后必有行 id
         return cur.lastrowid
 
@@ -109,7 +135,7 @@ class Store:
 
     def fire_timer(self, timer_id: int) -> None:
         self.conn.execute("UPDATE timers SET status='fired' WHERE id=?", (timer_id,))
-        self.conn.commit()
+        self._commit()
 
     # ---- 信号（signal，领域无关） ----
     def send_signal(self, run_id: str, signal_name: str, payload: dict | None = None) -> int:
@@ -118,7 +144,7 @@ class Store:
             "INSERT INTO signals(run_id,signal_name,payload,received_at) VALUES(?,?,?,?)",
             (run_id, signal_name, json.dumps(payload or {}, ensure_ascii=False), utcnow()),
         )
-        self.conn.commit()
+        self._commit()
         assert cur.lastrowid is not None  # INSERT 后必有行 id
         return cur.lastrowid
 
@@ -132,4 +158,4 @@ class Store:
 
     def consume_signal(self, signal_id: int) -> None:
         self.conn.execute("UPDATE signals SET consumed=1 WHERE rowid=?", (signal_id,))
-        self.conn.commit()
+        self._commit()
