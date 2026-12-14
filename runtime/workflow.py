@@ -52,7 +52,22 @@ class Workflow:
         """执行工作流；返回 (run_id, state, status)，status ∈ {completed, waiting}。
 
         run_id 非空时从断点续跑（不存在则用该 id 创建）。
+
+        执行模型（单进程收窄）：整个执行期间持有 store.lock（RLock 可重入），
+        与 Worker 的 poll_once 互斥——Worker 扫描孤儿 running run 时，不可能有
+        正在活跃执行的 run 被重复接管。跨进程孤儿恢复依赖「旧进程已死」的事实；
+        多进程/多 Worker 场景需要 lease，本原型明确不做。
         """
+        with store.lock:
+            return self._run(store, initial_state, run_id, verbose)
+
+    def _run(
+        self,
+        store: Store,
+        initial_state: dict | None,
+        run_id: str | None,
+        verbose: bool,
+    ) -> tuple[str, dict, str]:
         ctx, created = self._load_or_create(store, run_id, initial_state or {})
 
         names = [s.name for s in self.steps]

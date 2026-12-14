@@ -123,7 +123,7 @@ graph LR
 | 主动取消 / 超期撤销 | `cancel_task` / `expire_task`（→6 级联） | bench S01/S02 |
 | 越权审批 | `approval_flows.approvers` 校验 | bench S03 |
 | 故障注入 | `faults.crash_if`（os._exit 137）/ `fail_if` | crash_recovery / compare |
-| 事件溯源 + 快照重建校验 | `trace.py` + `replay.py`（从 Event History 纯函数重建 state，与 checkpoint 等价校验 + key 序列确定性检测）| replay.py |
+| 事件溯源 + 事件快照重建校验 | `trace.py` + `replay.py`（从事件里的 state_after 快照重建 state，与 checkpoint 等价校验 + key 序列确定性检测）| replay.py |
 
 ## 5. 可靠性数字（可复现）
 
@@ -140,4 +140,7 @@ graph LR
 
 - activity 全 mock（不接真实业务系统），LLM 无 key 时回退固定 mock 输出保证评测确定性；
 - 换绑是**库内操作**（UPDATE `customer_bindings`），能被 DB 事务覆盖；若副作用是外部 API（无法回滚），需要额外的幂等键 + 对账，当前版本未实现；
-- SQLite 单机，Worker 用 RLock 串行化（无分布式 lease / 无多 Worker 竞争）——`worker.py` 实现了 Temporal 式的「无状态轮询 + 事件驱动续跑」语义，但不含 sticky queue / 多 worker 抢占；`async_tasks` 的「扫描脚本」语义由评测层模拟。
+- SQLite 单机，Worker 用 RLock 串行化（无分布式 lease / 无多 Worker 竞争）——`worker.py` 实现了 Temporal 式的「无状态轮询 + 事件驱动续跑」语义，但不含 sticky queue / 多 worker 抢占；`async_tasks` 的「扫描脚本」语义由评测层模拟；
+- **单进程执行模型**：`Workflow.run()` 全程持 `store.lock`，与 Worker 轮询互斥。Worker 对 `running` 遗留 run 的自动恢复（孤儿恢复）依赖「旧进程已死」这一事实——同一进程内不存在活跃执行者被重复接管的窗口；多进程/多 Worker 场景需要 lease/心跳，本原型明确不做；
+- **唤醒重试无退避**：wake 失败后 Worker 每轮 poll 立即重试（无退避、无次数上限、无人工接管）。单机原型可接受；生产系统应加重试计数、指数退避和人工介入路径；
+- 审批是**数据层校验**（名单/级别/状态迁移/唯一索引），不是完整认证系统——审批人身份由调用方传入，生产环境需由可信认证层提供。

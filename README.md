@@ -140,6 +140,10 @@ cp .env.example .env
 export LLM_API_KEY=sk-...            # 你的 key
 export LLM_BASE_URL=https://api.deepseek.com
 export LLM_MODEL_ID=deepseek-flash
+
+# 可选：strict 模式（接真实业务时开启）
+export LLM_STRICT=1   # 无 key / 调用失败 / 输出持续非法时抛错转人工，
+                      # 而不是静默回退固定 mock（默认 0=宽松 demo 模式）
 ```
 
 > 说明：`examples/` 的 demo 走真实 LLM（有 key 时）；`eval/` 的评测脚本**强制走 mock**，保证 37/37、三版本对照、重放等数字可确定性复现，不受模型随机性影响。
