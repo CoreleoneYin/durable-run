@@ -38,7 +38,12 @@ def make_worker(store: BussinessStore) -> Worker:
         s.set_bpm_status(payload["bpm_id"], "timeout")
 
     def on_approval_signal(s, run_id, payload):
-        # 人工审批信号：payload 带 flow_id 和 outcome
+        # 人工审批信号：payload 带 flow_id 和 outcome。
+        # approved 需逐级补审批记录（外部审批系统完成两级审批后同步终态的语义），
+        # 直接 set_flow_status 会被「审批记录集齐」校验拒绝。
+        if payload["outcome"] == "approved":
+            s.approve_level(payload["flow_id"], 1, "mgr1")
+            s.approve_level(payload["flow_id"], 2, "mgr2")
         s.set_flow_status(payload["flow_id"], payload["outcome"])
 
     return Worker(

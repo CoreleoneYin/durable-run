@@ -213,15 +213,17 @@ class BussinessStore(Store):
         """用户重提入口：打回后（任务 0）重新提交审批——新建审批流并绑定原任务（0→3）。
 
         与 create_approval_flow 的区别：这里同时完成任务状态迁移，是 workflow 之外
-        提供给用户层的唯一重提 API。
+        提供给用户层的唯一重提 API。两步在同一事务——中途崩溃不会留下
+        「审批流已创建、任务状态未推进」的半提交现场。
         """
         row = self.get_task(task_id)
         if row is None:
             raise ValueError(f"task not found: {task_id}")
         if TaskStatus(row["status"]) != TaskStatus.CREATED:
             raise ValueError(f"任务 {task_id} 不在可编辑状态（{row['status']}），不能重提")
-        flow_id = self.create_approval_flow(task_id, approvers)
-        self.set_task_status(task_id, TaskStatus.APPROVING)
+        with self.transaction():
+            flow_id = self.create_approval_flow(task_id, approvers)
+            self.set_task_status(task_id, TaskStatus.APPROVING)
         return flow_id
 
     def create_approval_flow(self, task_id: str, approvers: dict | None = None) -> str:
@@ -245,7 +247,10 @@ class BussinessStore(Store):
         return flow_id
 
     def _approval_row(self, flow_id: str, level: int, approver: str) -> dict:
-        """审批前置校验：流存在、状态为 approving、级别匹配、审批人在名单。"""
+        """审批前置校验：流存在、状态为 approving、级别匹配、审批人在名单。
+
+        名单缺失/为空一律拒绝（默认白名单制：没有配置的审批人不能审批）。
+        """
         row = self.conn.execute(
             "SELECT status, current_level, approvers FROM approval_flows WHERE flow_id=?", (flow_id,)
         ).fetchone()
@@ -256,8 +261,10 @@ class BussinessStore(Store):
         if row["current_level"] != level:
             raise ValueError(f"审批级别不匹配：当前第 {row['current_level']} 级，收到第 {level} 级")
         approvers = json.loads(row["approvers"]) if row["approvers"] else {}
-        allowed = approvers.get(str(level), [])
-        if allowed and approver not in allowed:
+        allowed = approvers.get(str(level))
+        if not allowed:
+            raise ValueError(f"第 {level} 级未配置审批人名单，拒绝审批")
+        if approver not in allowed:
             raise ValueError(f"越权审批：{approver!r} 无权审批第 {level} 级（允许：{allowed}）")
         return row
 
@@ -285,14 +292,31 @@ class BussinessStore(Store):
         self._commit()
 
     def set_flow_status(self, flow_id: str, status: str) -> None:
-        """审批流状态迁移（收口）：仅允许 APPROVAL_TRANSITIONS 中的合法边。"""
-        row = self.conn.execute("SELECT status FROM approval_flows WHERE flow_id=?", (flow_id,)).fetchone()
+        """审批流状态迁移（收口）：仅允许 APPROVAL_TRANSITIONS 中的合法边。
+
+        置为 approved 时额外校验：各级审批记录必须已集齐
+        （普通审批必须逐级走 approve_level；本接口仅用于外部系统同步已完成的终态）。
+        """
+        row = self.conn.execute(
+            "SELECT status, approvers FROM approval_flows WHERE flow_id=?", (flow_id,)
+        ).fetchone()
         if row is None:
             raise ValueError(f"approval_flow not found: {flow_id}")
         assert_transition(
             ApprovalStatus(row["status"]), ApprovalStatus(status),
             APPROVAL_TRANSITIONS, "approval_flow",
         )
+        if ApprovalStatus(status) == ApprovalStatus.APPROVED:
+            approvers = json.loads(row["approvers"]) if row["approvers"] else {}
+            n_levels = len([v for v in approvers.values() if v])
+            n_records = self.conn.execute(
+                "SELECT COUNT(*) FROM approval_records WHERE flow_id=? AND status='approved'",
+                (flow_id,),
+            ).fetchone()[0]
+            if n_records < n_levels:
+                raise ValueError(
+                    f"审批记录未集齐（{n_records}/{n_levels} 级），不能直接置为 approved"
+                )
         self.conn.execute("UPDATE approval_flows SET status=? WHERE flow_id=?", (status, flow_id))
         self._commit()
 
@@ -336,12 +360,14 @@ class BussinessStore(Store):
         self._commit()
 
     # ---- 换绑执行：状态更新 + 业务换绑 在同一事务 ----
-    def execute_rebind(self, aid: str, mapping: dict[str, str], run_id: str | None = None) -> None:
+    def execute_rebind(self, aid: str, mapping: dict[str, str], run_id: str | None = None,
+                       expected_from_sales: str | None = None) -> None:
         """事务内完成换绑：状态 0->1->2 与逐客户换绑（mapping: {customer_id: target_sales}）同一事务。
 
         失败注入（FAULT_AT=rebind_fail）：换绑前抛 ActivityFailed，事务回滚后走 0→1→3 + retry。
         崩溃注入（CRASH_AT=rebind_before_commit）：业务换绑后进程死，事务自动回滚到 0。
         run_id 非空时，在同一事务内记录 rebind 事件（事件历史 = 已提交事实）。
+        expected_from_sales 非空时，只允许换绑该销售名下的客户（存储层防御性校验）。
         """
         row = self.conn.execute("SELECT status FROM async_tasks WHERE async_task_id=?", (aid,)).fetchone()
         if row is None:
@@ -358,16 +384,22 @@ class BussinessStore(Store):
             fail_if("rebind_fail")  # 故障注入点：换绑执行失败（无业务副作用）
             now = utcnow()
             for cid, sid in mapping.items():
-                # 条件更新 + 行数检查：客户必须存在且仍 bound，否则回滚整个换绑
-                cur = self.conn.execute(
-                    "UPDATE customer_bindings SET to_sales=?, status='rebound' "
-                    "WHERE customer_id=? AND status='bound' AND from_sales IS NOT NULL",
-                    (sid, cid),
-                )
-                if cur.rowcount != 1:
-                    raise ValueError(
-                        f"客户 {cid} 不存在或已换绑（影响行数 {cur.rowcount}），换绑中止"
+                # 条件更新 + 行数检查：客户必须存在、仍 bound、且属于预期的离职销售
+                if expected_from_sales is not None:
+                    cur = self.conn.execute(
+                        "UPDATE customer_bindings SET to_sales=?, status='rebound' "
+                        "WHERE customer_id=? AND status='bound' AND from_sales=?",
+                        (sid, cid, expected_from_sales),
                     )
+                else:
+                    cur = self.conn.execute(
+                        "UPDATE customer_bindings SET to_sales=?, status='rebound' "
+                        "WHERE customer_id=? AND status='bound' AND from_sales IS NOT NULL",
+                        (sid, cid),
+                    )
+                if cur.rowcount != 1:
+                    reason = f"客户 {cid} 不存在、已换绑或不属于 {expected_from_sales}"
+                    raise ValueError(f"{reason}（影响行数 {cur.rowcount}），换绑中止")
                 self.conn.execute(
                     "INSERT INTO rebind_log(customer_id,to_sales,at) VALUES(?,?,?)",
                     (cid, sid, now),

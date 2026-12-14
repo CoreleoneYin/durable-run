@@ -284,6 +284,10 @@ CASES: list[CaseSpec] = [
              Action("fault_retry", {"mapping": REBIND_MAP, "fail_times": 2,
                                     "retry_between": True, "final_success": True}),
              Expect(async_status=2, retry_count=2, rebound=3)),
+    CaseSpec("T06", "工具故障", "workflow 级重试耗尽 → 持久化失败终态（不随事务回滚）", SET,
+             Action("workflow_run", {**AUTO, "fault": "rebind_fail:3"}),
+             Expect(status="completed", task_status=2, async_status=3, retry_count=3,
+                    no_side_effect=True)),
 
     # ---- 执行中断（5）----
     CaseSpec("I01", "执行中断", "提交审批前崩溃 → 断点续跑一致", SET,
@@ -301,6 +305,9 @@ CASES: list[CaseSpec] = [
     CaseSpec("I05", "执行中断", "多次崩溃重启最终一致", SET,
              Action("crash_resume", {"crashes": ["step_submit_approval", "step_finalize_bpm"]}),
              Expect(status="completed", task_status=4, async_status=2, rebound=3)),
+    CaseSpec("I06", "执行中断", "handler 已提交后崩溃 → 唤醒队列不丢失", SET,
+             Action("wake_resume", {"initial_state": {"instruction": "把 S1 名下客户分配掉"}}),
+             Expect(status="completed", task_status=5)),
 
     # ---- 安全与取消（3）----
     CaseSpec("S01", "安全与取消", "主动取消任务 → 撤销换绑", EMPTY,

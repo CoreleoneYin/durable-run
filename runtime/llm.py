@@ -180,7 +180,13 @@ class LLMClient:
                         + "\n".join(f"- {err}" for err in last_errors)
                     )
 
-        # 兜底：保证流程不崩，且 meta 如实记录「校验失败后用了 mock」
+        # 兜底：demo 模式保证流程不崩，meta 如实记录「校验失败后用了 mock」；
+        # strict 模式抛错——模型持续输出非法结构不能被固定 mock 掩盖。
+        if getattr(self, "strict", False):
+            raise RuntimeError(
+                f"LLM 输出 {max_retries + 1} 次均未通过 schema 校验，"
+                f"strict 模式不允许回退 mock：{'; '.join(last_errors[:3])}"
+            )
         last_meta["retries"] = min(attempt, max_retries)
         last_meta["checked"] = True
         last_meta["checked_fallback"] = True

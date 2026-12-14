@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS runs (
     status        TEXT NOT NULL,
     current_step  TEXT,
     checkpoint    TEXT,
+    wake_trigger  TEXT,          -- 持久化唤醒源（timer/signal）：handler 已提交、run 待续跑
     created_at    TEXT NOT NULL,
     updated_at    TEXT NOT NULL
 );
@@ -114,6 +115,10 @@ class Store:
         if "consumed" not in cols:
             self.conn.execute("ALTER TABLE signals ADD COLUMN consumed INTEGER NOT NULL DEFAULT 0")
             self._commit()
+        cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(runs)").fetchall()}
+        if "wake_trigger" not in cols:
+            self.conn.execute("ALTER TABLE runs ADD COLUMN wake_trigger TEXT")
+            self._commit()
 
     def close(self) -> None:
         self.conn.close()
@@ -143,6 +148,23 @@ class Store:
             "UPDATE timers SET status='fired' WHERE run_id=? AND type=? AND status='pending'",
             (run_id, type_),
         )
+        self._commit()
+
+    # ---- 持久化唤醒队列 ----
+    def mark_awake(self, run_id: str, trigger: str) -> None:
+        """标记 run 已被 timer/signal 唤醒、待续跑。与 handler 副作用同事务写入，
+        崩溃后 Worker 重启仍能扫到这个 run（丢失唤醒问题的修复）。"""
+        self.conn.execute("UPDATE runs SET wake_trigger=? WHERE run_id=?", (trigger, run_id))
+        self._commit()
+
+    def awake_runs(self) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT run_id, wake_trigger FROM runs WHERE status='waiting' AND wake_trigger IS NOT NULL"
+        ).fetchall()
+
+    def clear_wake(self, run_id: str) -> None:
+        """run 重新挂起（消费完本次唤醒）时清空唤醒标记。"""
+        self.conn.execute("UPDATE runs SET wake_trigger=NULL WHERE run_id=?", (run_id,))
         self._commit()
 
     # ---- 信号（signal，领域无关） ----

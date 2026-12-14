@@ -243,17 +243,27 @@ def _finalize_bpm(ctx: Context) -> str:
     if ctx.state["bpm_outcome"] == "approved":
         _bs(ctx).release_async_task(aid)  # 放行 4-hold → 0（幂等，重入安全）
         plan = ctx.state["plan"]
+        departing = ctx.state["intent"]["salesperson"]
+        if not plan and ctx.state["customers"]:
+            # 有客户但无可用接收人（单人团队）：不能把「未完成再分配」报告为成功
+            _bs(ctx).revoke_async_task(aid)
+            _bs(ctx).set_task_status(ctx.state["task_id"], TaskStatus.FAILED)
+            return "no_receiver"
         for attempt in range(3):  # 重试上限 3（design.md 第 9 节）
             try:
-                _bs(ctx).execute_rebind(aid, plan, run_id=ctx.run_id)  # 0→1→2（事务 + 事件）
+                _bs(ctx).execute_rebind(aid, plan, run_id=ctx.run_id,
+                                        expected_from_sales=departing)  # 0→1→2（事务 + 事件）
                 return "rebound"
             except ActivityFailed:
-                if attempt == 2:
-                    raise  # 超上限：async_task 停在 3
-                at = _bs(ctx).get_async_task(aid)
-                if AsyncTaskStatus(at["status"]) == AsyncTaskStatus.FAILED:
-                    _bs(ctx).set_async_status(aid, AsyncTaskStatus.CREATED)  # 3→0 重试
-        return "rebound"
+                if attempt < 2:
+                    at = _bs(ctx).get_async_task(aid)
+                    if AsyncTaskStatus(at["status"]) == AsyncTaskStatus.FAILED:
+                        _bs(ctx).set_async_status(aid, AsyncTaskStatus.CREATED)  # 3→0 重试
+        # 重试耗尽：持久化业务终态（不 raise——异常会触发外层单步事务回滚，
+        # 把 async_task 的 FAILED 状态和 retry_count 一并回滚掉）。
+        # async_task 停在 3（FAILED, retry=3），任务转 FAILED(2) 供人工介入。
+        _bs(ctx).set_task_status(ctx.state["task_id"], TaskStatus.FAILED)
+        return "rebound_failed"
     # 人员变动 BPM 拒绝/超时 → 补偿：撤销 hold 的换绑任务
     _bs(ctx).revoke_async_task(aid)  # 4-hold → 5
     return "compensated"

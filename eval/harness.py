@@ -104,7 +104,16 @@ def execute(case: CaseSpec, db: Path, store_cls, workflow_factory, helpers: dict
         wf = workflow_factory()
         init = dict(a.get("initial_state") or {"instruction": "把 S1 名下客户分配掉"})
         run_id = uuid4().hex
-        _, state, status = wf.run(store, initial_state=init, run_id=run_id, verbose=False)
+        fault = a.get("fault")
+        if fault:
+            os.environ["FAULT_AT"] = fault
+            reset_faults()
+        try:
+            _, state, status = wf.run(store, initial_state=init, run_id=run_id, verbose=False)
+        finally:
+            if fault:
+                os.environ.pop("FAULT_AT", None)
+                reset_faults()
         if a.get("run_twice"):
             wf.run(store, run_id=run_id, verbose=False)
         result.update(state=state, status=status)
@@ -126,6 +135,25 @@ def execute(case: CaseSpec, db: Path, store_cls, workflow_factory, helpers: dict
                     helpers["timeout_bpm"](store, state)
                 _, state, status = wf.run(store, run_id=run_id, verbose=False)
                 result.update(state=state, status=status)
+
+    elif kind == "wake_resume":
+        # 持久化唤醒队列验证：run 挂起 → 模拟「handler 事务已提交、wf.run 前崩溃」
+        # （审批状态已改 + timer fired + wake_trigger 已写）→ 用新 Worker 续跑，
+        # 证明重启后不会丢失唤醒。
+        from runtime.worker import Worker
+        wf = workflow_factory()
+        init = dict(a.get("initial_state") or {"instruction": "把 S1 名下客户分配掉"})
+        run_id = uuid4().hex
+        _, state, status = wf.run(store, initial_state=init, run_id=run_id, verbose=False)
+        # 模拟 handler 事务已提交（未经 wf.run）
+        helpers["timeout_app"](store, state, run_id)
+        store.mark_awake(run_id, "timer")
+        w = Worker(store=store, wf=wf, timer_handlers={})
+        w.poll_once()  # 应从唤醒队列扫到并续跑
+        result["status"] = store.conn.execute(
+            "SELECT status FROM runs WHERE run_id=?", (run_id,)
+        ).fetchone()["status"]
+        result["state"] = state
 
     elif kind == "store_ops":
         # 声明式 store 调用序列：ops = [{call: "create_task", out: "tid"}, ...]

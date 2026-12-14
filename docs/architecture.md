@@ -129,12 +129,12 @@ graph LR
 
 | 评测 | 命令 | 数字 |
 |---|---|---|
-| 34 用例评测 | `python3 eval/bench.py` | 34/34 = 100% |
+| 36 用例评测 | `python3 eval/bench.py` | 36/36 = 100% |
 | 崩溃恢复一致率 | `python3 eval/crash_recovery.py` | 4 注入点 × 5 轮 = 5/5 |
 | 三版本对照 | `python3 eval/compare.py` | V0 20% → V1 40% → V2 100% |
 | 事件快照重建一致性校验 | `python3 eval/replay.py` | 重建 state == checkpoint + key 序列确定性 5/5 |
 | LLM 判断错误 vs 运行时兜底 | `python3 eval/llm_robustness.py` | 同样错误注入，naive 20% → V2 100%；每正确结果调用 10 vs 4 次 |
-| LLM 成本/延迟透明化 | `runtime/metrics.py`（bench 汇总）| 34 用例 49 次调用、$0.0027（mock 估算，相对对比）|
+| LLM 成本/延迟透明化 | `runtime/metrics.py`（bench 汇总）| 36 用例 55 次调用、$0.0027（mock 估算，相对对比）|
 
 ## 6. 诚实边界
 

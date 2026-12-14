@@ -16,7 +16,7 @@ class TaskStatus(IntEnum):
     """xmt 任务系统状态（0-6）。"""
     CREATED = 0    # 创建成功
     SUCCEEDED = 1  # 执行成功（仅「不需要审批」任务终态）
-    FAILED = 2     # 执行失败（仅「不需要审批」任务终态）
+    FAILED = 2     # 执行失败（非审批任务失败终态 / 审批通过后换绑重试耗尽，人工介入）
     APPROVING = 3  # 审批中
     APPROVED = 4   # 审批通过（「需要审批」任务终态）
     REJECTED = 5   # 审批拒绝（「需要审批」任务终态）
@@ -60,7 +60,7 @@ TASK_TRANSITIONS: dict[TaskStatus, set[TaskStatus]] = {
         TaskStatus.CREATED,
         TaskStatus.CANCELLED,
     },
-    TaskStatus.APPROVED: set(),    # 终态
+    TaskStatus.APPROVED: {TaskStatus.FAILED},  # 审批通过，但换绑执行失败（重试耗尽）→ 2 人工介入
     TaskStatus.REJECTED: set(),    # 终态
     TaskStatus.CANCELLED: set(),   # 终态
     TaskStatus.SUCCEEDED: set(),   # 本流程不涉及
