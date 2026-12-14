@@ -128,7 +128,12 @@ def execute(case: CaseSpec, db: Path, store_cls, workflow_factory, helpers: dict
                 os.environ.pop("FAULT_AT", None)
                 reset_faults()
         if a.get("run_twice"):
-            wf.run(store, run_id=run_id, verbose=False)
+            # 二次恢复：completed 的 run 应被拒绝（身份校验）——expected 为 ValueError
+            try:
+                wf.run(store, run_id=run_id, verbose=False)
+            except ValueError:
+                result["raised"] = "ValueError"
+                result.setdefault("expected_raised", []).append("ValueError")
         result.update(state=state, status=status)
         if a.get("replay_actions"):
             # 声明式的「挂起后外部动作 + 续跑」序列

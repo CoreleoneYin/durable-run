@@ -60,8 +60,8 @@ def replay(store: Store, run_id: str) -> ReplayResult:
         elif t == EventType.STEP_SUSPENDED:
             if "state_after" in payload:
                 state = dict(payload["state_after"])
-            if payload.get("key"):
-                step_keys.append(payload["key"])
+            # 挂起步骤的 key 不参与确定性比较：step_executions 只记录成功步骤，
+            # 挂起步骤没有可比的执行记录（此前会导致正常 waiting run 被误报 NonDeterminism）。
 
         elif t == EventType.WORKFLOW_COMPLETED:
             completed = True

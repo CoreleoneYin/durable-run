@@ -165,9 +165,10 @@ CASES: list[CaseSpec] = [
              Action("workflow_run", {**HITL, "replay_actions": [
                  {"op": "approve_app"}, {"op": "approve_bpm"}]}),
              Expect(status="completed", task_status=4, async_status=2, rebound=3)),
-    CaseSpec("N03", "正常", "断点续跑幂等（同 run_id 重跑不重复换绑）", SET,
+    CaseSpec("N03", "正常", "已完成 run 拒绝重复恢复（身份校验）", SET,
              Action("workflow_run", {**AUTO, "run_twice": True}),
-             Expect(status="completed", task_status=4, async_status=2, rebound=3, flow_count=1)),
+             Expect(status="completed", raised="ValueError", task_status=4, async_status=2,
+                    rebound=3, flow_count=1)),
     CaseSpec("N04", "正常", "单客户换绑", SINGLE,
              Action("workflow_run", AUTO),
              Expect(status="completed", async_status=2, custom="single_customer")),
@@ -310,6 +311,9 @@ CASES: list[CaseSpec] = [
              Expect(status="completed", task_status=5)),
     CaseSpec("I07", "执行中断", "执行中崩溃遗留 running run → Worker 启动自动恢复", SET,
              Action("orphan_resume", {"crash_at": "step_create_task"}),
+             Expect(status="completed", task_status=4, async_status=2, rebound=3)),
+    CaseSpec("I08", "执行中断", "第一步前崩溃 → initial_state 从 checkpoint 恢复", SET,
+             Action("orphan_resume", {"crash_at": "step_intent_parse"}),
              Expect(status="completed", task_status=4, async_status=2, rebound=3)),
 
     # ---- 安全与取消（3）----

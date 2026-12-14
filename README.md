@@ -9,14 +9,14 @@
 ## 三句话（简历向）
 
 1. **做了什么**：从零实现 Durable Agent Runtime 的核心机制——checkpoint 断点续跑、单步事务（业务副作用+事件+checkpoint 原子提交）、三套状态机、HITL 挂起恢复、失败重试、补偿（saga）、事件溯源，不依赖 Temporal / LangGraph。
-2. **怎么证明**：搭了完整证明层——37 用例评测、三版本对照、故障注入、确定性重放，用数字而非嘴说可靠性。
+2. **怎么证明**：搭了完整证明层——38 用例评测、三版本对照、故障注入、确定性重放，用数字而非嘴说可靠性。
 3. **业务抓手**：用真实 B 端「离职销售客户再分配」场景（已脱敏）做验证载体：两级审批、事务换绑、失败重试、补偿撤销，三套状态机对应真实系统的三张表。
 
 ## 可靠性数字（可复现）
 
 | 评测 | 命令 | 数字 |
 |---|---|---|
-| 37 用例 × 6 大类 | `python3 eval/bench.py` | **37/37 = 100%** |
+| 38 用例 × 6 大类 | `python3 eval/bench.py` | **38/38 = 100%** |
 | 崩溃恢复一致率 | `python3 eval/crash_recovery.py` | 4 注入点 × 5 轮，全 **5/5** |
 | 三版本对照 | `python3 eval/compare.py` | 可靠率 **V0 20% → V1 40% → V2 100%** |
 | 事件快照重建一致性校验 | `python3 eval/replay.py` | 重建 state == checkpoint + key 序列确定性 **5/5** |
@@ -95,7 +95,7 @@ make install                            # 同上（等价）
 
 ```bash
 make test        # 单元测试（13 条）
-make bench       # 37 用例评测 + LLM 成本汇总
+make bench       # 38 用例评测 + LLM 成本汇总
 make compare     # 三版本对照（约 40 秒）
 make crash       # 崩溃恢复一致率
 make replay      # 事件重建一致性校验
@@ -115,7 +115,7 @@ python3 examples/hitl_flow.py
 # Worker 自动恢复：挂起后无人值守，timer/signal 自动唤醒（参考 Temporal）
 python3 eval/worker_demo.py
 
-# 评测：37 用例 × 6 大类
+# 评测：38 用例 × 6 大类
 python3 eval/bench.py
 
 # 三版本对照：可靠性数字（约 30 秒）
@@ -146,7 +146,7 @@ export LLM_STRICT=1   # 无 key / 调用失败 / 输出持续非法时抛错转�
                       # 而不是静默回退固定 mock（默认 0=宽松 demo 模式）
 ```
 
-> 说明：`examples/` 的 demo 走真实 LLM（有 key 时）；`eval/` 的评测脚本**强制走 mock**，保证 37/37、三版本对照、重放等数字可确定性复现，不受模型随机性影响。
+> 说明：`examples/` 的 demo 走真实 LLM（有 key 时）；`eval/` 的评测脚本**强制走 mock**，保证 38/38、三版本对照、重放等数字可确定性复现，不受模型随机性影响。
 
 ## 目录结构
 
@@ -157,7 +157,7 @@ durable-run/
 │   ├── bussiness_flow.py   # 业务层：业务 activity（LLM 判断 + 确定性控制）
 │   ├── bussiness_store.py  # 业务层：7 张业务表 + 事务换绑 + 审批
 │   └── bussiness_state.py  # 业务层：三套业务状态机 + 迁移表
-├── eval/               # 证明层：harness(共享 Data/Solver/Scorer) / bench(37 数据化用例)
+├── eval/               # 证明层：harness(共享 Data/Solver/Scorer) / bench(38 数据化用例)
 │                       #   compare(三版本对照) / crash_recovery / replay / worker_demo
 │                       #   solvers/(V0 内存 / V1 checkpoint 朴素实现)
 ├── examples/           # 业务 demo（销售客户再分配，activity 全 mock）
@@ -198,7 +198,7 @@ runtime 是领域无关的内核，业务只是验证载体。接入新业务只
 - [x] P2 Activity 抽象 + 幂等约束 + 持久化执行循环（workflow/checkpoint）+ LLM 判断路径（mock 可跑）
 - [x] P3 故障注入 + 崩溃恢复（CRASH_AT + 事务回滚验证，恢复一致率 5/5）
 - [x] P4 HITL 审批 + 定时器 + 补偿
-- [x] P5 评测系统（37 用例 × 6 大类，`eval/bench.py`，通过率 37/37）
+- [x] P5 评测系统（38 用例 × 6 大类，`eval/bench.py`，通过率 38/38）
 - [x] P6 三版本对照（`eval/compare.py`，可靠率 V0 20% → V1 40% → V2 100%）
 - [x] P7 Trace + Replay（`runtime/trace.py` + `runtime/replay.py` + `eval/replay.py`，事件历史 / 崩溃现场定位 / 事件快照重建与 checkpoint 等价校验）
 - [x] P8 文档与产品化（架构图 + README 完善 + 三句话）

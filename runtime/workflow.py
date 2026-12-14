@@ -41,6 +41,10 @@ class Workflow:
     def __init__(self, name: str, steps: list[Activity]):
         self.name = name
         self.steps = steps
+        names = [s.name for s in steps]
+        if len(names) != len(set(names)):
+            raise ValueError(f"workflow {name!r} 存在重复步骤名: {names}")
+
 
     def run(
         self,
@@ -132,21 +136,35 @@ class Workflow:
         return ctx.run_id, ctx.state, "completed"
 
     def _load_or_create(self, store: Store, run_id: str | None, initial_state: dict) -> tuple[Context, bool]:
-        """返回 (ctx, created)：created=True 表示新建 run，False 表示断点续跑。"""
+        """返回 (ctx, created)：created=True 表示新建 run，False 表示断点续跑。
+
+        恢复时校验 run 身份与状态：workflow_name 必须匹配（防止传错 workflow
+        或部署后步骤顺序变化导致错跳步骤），已完成的 run 拒绝重复恢复。
+        """
         if run_id is not None:
             row = store.conn.execute(
-                "SELECT run_id, checkpoint FROM runs WHERE run_id=?", (run_id,)
+                "SELECT run_id, workflow_name, status, checkpoint FROM runs WHERE run_id=?",
+                (run_id,),
             ).fetchone()
             if row is not None:
+                if row["workflow_name"] != self.name:
+                    raise ValueError(
+                        f"run {run_id} 属于 workflow {row['workflow_name']!r}，"
+                        f"不能由 {self.name!r} 恢复（workflow 不匹配）"
+                    )
+                if row["status"] == "completed":
+                    raise ValueError(f"run {run_id} 已完成，不能重复恢复")
                 state = json.loads(row["checkpoint"]) if row["checkpoint"] else initial_state
                 return Context(store=store, run_id=run_id, state=state), False
         else:
             run_id = uuid4().hex
         now = utcnow()
+        # 初始状态直接写入 checkpoint：第一步崩溃/失败后，恢复路径仍能拿到
+        # 原始输入（Worker 恢复时不传 initial_state，不能依赖调用方再给一次）。
         store.conn.execute(
-            "INSERT INTO runs(run_id,workflow_name,status,created_at,updated_at)"
-            " VALUES(?,?,?,?,?)",
-            (run_id, self.name, "running", now, now),
+            "INSERT INTO runs(run_id,workflow_name,status,checkpoint,created_at,updated_at)"
+            " VALUES(?,?,?,?,?,?)",
+            (run_id, self.name, "running", json.dumps(initial_state, ensure_ascii=False), now, now),
         )
         store._commit()
         return Context(store=store, run_id=run_id, state=initial_state), True

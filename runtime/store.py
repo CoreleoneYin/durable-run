@@ -96,18 +96,21 @@ class Store:
 
         嵌套时只有最外层提交/回滚。异常时回滚——业务提交与 checkpoint 提交
         从此原子，消除「业务已提交、checkpoint 未写」的崩溃窗口。
+        整个事务期间持 store.lock（RLock 可重入）：共享连接（threaded=True）下，
+        外部线程的写操作（如 send_signal）不会插进未提交的事务。
         """
-        self._tx_depth += 1
-        try:
-            yield
-            if self._tx_depth == 1:
-                self.conn.commit()
-        except BaseException:
-            if self._tx_depth == 1:
-                self.conn.rollback()
-            raise
-        finally:
-            self._tx_depth -= 1
+        with self.lock:
+            self._tx_depth += 1
+            try:
+                yield
+                if self._tx_depth == 1:
+                    self.conn.commit()
+            except BaseException:
+                if self._tx_depth == 1:
+                    self.conn.rollback()
+                raise
+            finally:
+                self._tx_depth -= 1
 
     def _migrate(self) -> None:
         """旧库缺列时幂等补齐（CREATE TABLE IF NOT EXISTS 不会给已存在的表加列）。"""
@@ -125,13 +128,14 @@ class Store:
 
     # ---- 定时器（durable timer，领域无关） ----
     def create_timer(self, run_id: str, type_: str, fire_at: str, payload: dict | None = None) -> int:
-        cur = self.conn.execute(
-            "INSERT INTO timers(run_id,fire_at,type,payload,status) VALUES(?,?,?,?,?)",
-            (run_id, fire_at, type_, json.dumps(payload, ensure_ascii=False), "pending"),
-        )
-        self._commit()
-        assert cur.lastrowid is not None  # INSERT 后必有行 id
-        return cur.lastrowid
+        with self.lock:
+            cur = self.conn.execute(
+                "INSERT INTO timers(run_id,fire_at,type,payload,status) VALUES(?,?,?,?,?)",
+                (run_id, fire_at, type_, json.dumps(payload, ensure_ascii=False), "pending"),
+            )
+            self._commit()
+            assert cur.lastrowid is not None  # INSERT 后必有行 id
+            return cur.lastrowid
 
     def due_timers(self) -> list[sqlite3.Row]:
         return self.conn.execute(
@@ -139,23 +143,26 @@ class Store:
         ).fetchall()
 
     def fire_timer(self, timer_id: int) -> None:
-        self.conn.execute("UPDATE timers SET status='fired' WHERE id=?", (timer_id,))
-        self._commit()
+        with self.lock:
+            self.conn.execute("UPDATE timers SET status='fired' WHERE id=?", (timer_id,))
+            self._commit()
 
     def cancel_timer(self, run_id: str, type_: str) -> None:
         """业务侧取消 pending 定时器（幂等）：已 fired/不存在时不报错。"""
-        self.conn.execute(
-            "UPDATE timers SET status='fired' WHERE run_id=? AND type=? AND status='pending'",
-            (run_id, type_),
-        )
-        self._commit()
+        with self.lock:
+            self.conn.execute(
+                "UPDATE timers SET status='fired' WHERE run_id=? AND type=? AND status='pending'",
+                (run_id, type_),
+            )
+            self._commit()
 
     # ---- 持久化唤醒队列 ----
     def mark_awake(self, run_id: str, trigger: str) -> None:
         """标记 run 已被 timer/signal 唤醒、待续跑。与 handler 副作用同事务写入，
         崩溃后 Worker 重启仍能扫到这个 run（丢失唤醒问题的修复）。"""
-        self.conn.execute("UPDATE runs SET wake_trigger=? WHERE run_id=?", (trigger, run_id))
-        self._commit()
+        with self.lock:
+            self.conn.execute("UPDATE runs SET wake_trigger=? WHERE run_id=?", (trigger, run_id))
+            self._commit()
 
     def awake_runs(self) -> list[sqlite3.Row]:
         return self.conn.execute(
@@ -164,8 +171,9 @@ class Store:
 
     def clear_wake(self, run_id: str) -> None:
         """run 重新挂起（消费完本次唤醒）时清空唤醒标记。"""
-        self.conn.execute("UPDATE runs SET wake_trigger=NULL WHERE run_id=?", (run_id,))
-        self._commit()
+        with self.lock:
+            self.conn.execute("UPDATE runs SET wake_trigger=NULL WHERE run_id=?", (run_id,))
+            self._commit()
 
     def orphan_runs(self) -> list[sqlite3.Row]:
         """执行中崩溃遗留的 run（status=running）：上次进程死在步骤执行中，
@@ -176,14 +184,19 @@ class Store:
 
     # ---- 信号（signal，领域无关） ----
     def send_signal(self, run_id: str, signal_name: str, payload: dict | None = None) -> int:
-        """外部投递信号：追加一条待消费信号，返回信号 id。"""
-        cur = self.conn.execute(
-            "INSERT INTO signals(run_id,signal_name,payload,received_at) VALUES(?,?,?,?)",
-            (run_id, signal_name, json.dumps(payload or {}, ensure_ascii=False), utcnow()),
-        )
-        self._commit()
-        assert cur.lastrowid is not None  # INSERT 后必有行 id
-        return cur.lastrowid
+        """外部投递信号：追加一条待消费信号，返回信号 id。
+
+        持锁：threaded=True 下主线程投递与 Worker 事务互斥，
+        信号不会落进未提交的步骤事务而随回滚丢失。
+        """
+        with self.lock:
+            cur = self.conn.execute(
+                "INSERT INTO signals(run_id,signal_name,payload,received_at) VALUES(?,?,?,?)",
+                (run_id, signal_name, json.dumps(payload or {}, ensure_ascii=False), utcnow()),
+            )
+            self._commit()
+            assert cur.lastrowid is not None  # INSERT 后必有行 id
+            return cur.lastrowid
 
     def pending_signals(self, run_id: str) -> list[sqlite3.Row]:
         """查某 run 的未消费信号（按到达顺序）。"""
@@ -194,5 +207,6 @@ class Store:
         ).fetchall()
 
     def consume_signal(self, signal_id: int) -> None:
-        self.conn.execute("UPDATE signals SET consumed=1 WHERE rowid=?", (signal_id,))
-        self._commit()
+        with self.lock:
+            self.conn.execute("UPDATE signals SET consumed=1 WHERE rowid=?", (signal_id,))
+            self._commit()
