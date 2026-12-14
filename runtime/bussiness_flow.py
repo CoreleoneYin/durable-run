@@ -16,7 +16,7 @@ from .activity import Activity, Effect
 from .bussiness_config import colleagues_of, load_org
 from .bussiness_schema import Diagnosis, IntentParse, RebindPlan
 from .bussiness_store import BussinessStore
-from .bussiness_state import AsyncTaskStatus, TaskStatus
+from .bussiness_state import AsyncTaskStatus, BpmStatus, TaskStatus
 from .faults import ActivityFailed
 from .llm import LLMClient
 from .store import utcnow_plus
@@ -59,8 +59,25 @@ def _intent_parse(ctx: Context) -> dict:
     return out
 
 
-def _validate_plan(plan: dict, departing: str, colleagues: list[str]) -> str | None:
-    """确定性校验器：业务规则，LLM 不参与。"""
+def _validate_plan(plan: dict, departing: str, colleagues: list[str],
+                   customers: list[str] | None = None) -> str | None:
+    """确定性校验器：业务规则，LLM 不参与。
+
+    customers 非空时额外校验集合完整性：方案必须恰好覆盖全部待分配客户，
+    不能漏掉客户、不能包含额外客户。
+    """
+    if customers is not None:
+        plan_keys = set(plan.keys())
+        want = set(customers)
+        if plan_keys != want:
+            missing = sorted(want - plan_keys)
+            extra = sorted(plan_keys - want)
+            detail = []
+            if missing:
+                detail.append(f"漏掉客户 {missing}")
+            if extra:
+                detail.append(f"包含额外客户 {extra}")
+            return "；".join(detail)
     for cid, sid in plan.items():
         if sid == departing:
             return f"客户 {cid} 不能分配给离职销售本人 {departing}"
@@ -92,7 +109,7 @@ def _generate_plan(ctx: Context) -> dict:
     )
 
     for _ in range(3):
-        err = _validate_plan(plan, departing, colleagues)
+        err = _validate_plan(plan, departing, colleagues, customers)
         if err is None:
             break
         fixed = {c: colleagues[0] for c in customers}
@@ -105,7 +122,7 @@ def _generate_plan(ctx: Context) -> dict:
         )
 
     # 确定性兜底：LLM 多轮修复仍非法时，按顺序轮流分配（控制路径保底，LLM 可失败）
-    if _validate_plan(plan, departing, colleagues) is not None:
+    if _validate_plan(plan, departing, colleagues, customers) is not None:
         plan = {c: colleagues[i % len(colleagues)] for i, c in enumerate(customers)}
 
     ctx.state["plan"] = plan
@@ -160,10 +177,13 @@ def _wait_app_approval(ctx: Context) -> str:
         _bs(ctx).approve_level(flow_id, 2, "mgr2")
         _bs(ctx).set_flow_status(flow_id, "approved")
         ctx.state["app_outcome"] = "approved"
+        _bs(ctx).cancel_timer(ctx.run_id, "app_approval_timeout")
         return "approved"
     status = _bs(ctx).get_flow_status(flow_id)
     if status == "approving":
         raise Suspend("app_approval")
+    # 已有终态（外部 signal/timer 触发）：取消超时定时器，避免旧 timer 残留
+    _bs(ctx).cancel_timer(ctx.run_id, "app_approval_timeout")
     ctx.state["app_outcome"] = status
     return status
 
@@ -179,10 +199,12 @@ def _finalize_app_approval(ctx: Context) -> str:
     if outcome == "rejected":
         # 打回：任务回到可编辑（3→0），重新提交时新建审批流绑定原任务
         _bs(ctx).set_task_status(task_id, TaskStatus.CREATED)
+        _bs(ctx).set_bpm_status(ctx.state["bpm_id"], BpmStatus.CANCELLED)  # 关闭 held BPM 流
         ctx.state["terminated"] = True
         return "rejected"
     # 超时（timeout）→ 任务 5 审批拒绝
     _bs(ctx).set_task_status(task_id, TaskStatus.REJECTED)
+    _bs(ctx).set_bpm_status(ctx.state["bpm_id"], BpmStatus.CANCELLED)  # 关闭 held BPM 流
     ctx.state["terminated"] = True
     return outcome
 
@@ -203,10 +225,12 @@ def _wait_bpm_approval(ctx: Context) -> str:
     if ctx.state.get("auto_approve"):
         _bs(ctx).set_bpm_status(bpm_id, "approved")
         ctx.state["bpm_outcome"] = "approved"
+        _bs(ctx).cancel_timer(ctx.run_id, "bpm_approval_timeout")
         return "approved"
     status = _bs(ctx).get_bpm_status(bpm_id)
     if status == "approving":
         raise Suspend("bpm_approval")
+    _bs(ctx).cancel_timer(ctx.run_id, "bpm_approval_timeout")
     ctx.state["bpm_outcome"] = status
     return status
 

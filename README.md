@@ -9,19 +9,19 @@
 ## 三句话（简历向）
 
 1. **做了什么**：从零实现 Durable Agent Runtime 的核心机制——checkpoint 断点续跑、单步事务（业务副作用+事件+checkpoint 原子提交）、三套状态机、HITL 挂起恢复、失败重试、补偿（saga）、事件溯源，不依赖 Temporal / LangGraph。
-2. **怎么证明**：搭了完整证明层——30 用例评测、三版本对照、故障注入、确定性重放，用数字而非嘴说可靠性。
+2. **怎么证明**：搭了完整证明层——34 用例评测、三版本对照、故障注入、确定性重放，用数字而非嘴说可靠性。
 3. **业务抓手**：用真实 B 端「离职销售客户再分配」场景（已脱敏）做验证载体：两级审批、事务换绑、失败重试、补偿撤销，三套状态机对应真实系统的三张表。
 
 ## 可靠性数字（可复现）
 
 | 评测 | 命令 | 数字 |
 |---|---|---|
-| 30 用例 × 6 大类 | `python3 eval/bench.py` | **30/30 = 100%** |
+| 34 用例 × 6 大类 | `python3 eval/bench.py` | **34/34 = 100%** |
 | 崩溃恢复一致率 | `python3 eval/crash_recovery.py` | 4 注入点 × 5 轮，全 **5/5** |
 | 三版本对照 | `python3 eval/compare.py` | 可靠率 **V0 20% → V1 40% → V2 100%** |
 | 真 Replay（事件重建 == checkpoint） | `python3 eval/replay.py` | 状态等价 + 确定性检测 **5/5** |
 | LLM 判断错误 vs 运行时兜底 | `python3 eval/llm_robustness.py` | 同样错误注入，正确率 naive **20%** → V2 **100%**；每正确结果 LLM 调用 naive **10 次** vs V2 **4 次** |
-| LLM 成本/延迟透明化 | `runtime/metrics.py`（bench 输出汇总）| 30 用例共 46 次调用、7.6k token、$0.0027（mock 估算） |
+| LLM 成本/延迟透明化 | `runtime/metrics.py`（bench 输出汇总）| 34 用例共 49 次调用、8.2k token、$0.0029（mock 估算） |
 
 ## 定位
 
@@ -95,7 +95,7 @@ make install                            # 同上（等价）
 
 ```bash
 make test        # 单元测试（13 条）
-make bench       # 30 用例评测 + LLM 成本汇总
+make bench       # 34 用例评测 + LLM 成本汇总
 make compare     # 三版本对照（约 40 秒）
 make crash       # 崩溃恢复一致率
 make replay      # 真 Replay 验证
@@ -115,7 +115,7 @@ python3 examples/hitl_flow.py
 # Worker 自动恢复：挂起后无人值守，timer/signal 自动唤醒（参考 Temporal）
 python3 eval/worker_demo.py
 
-# 评测：30 用例 × 6 大类
+# 评测：34 用例 × 6 大类
 python3 eval/bench.py
 
 # 三版本对照：可靠性数字（约 30 秒）
@@ -142,7 +142,7 @@ export LLM_BASE_URL=https://api.deepseek.com
 export LLM_MODEL_ID=deepseek-flash
 ```
 
-> 说明：`examples/` 的 demo 走真实 LLM（有 key 时）；`eval/` 的评测脚本**强制走 mock**，保证 30/30、三版本对照、重放等数字可确定性复现，不受模型随机性影响。
+> 说明：`examples/` 的 demo 走真实 LLM（有 key 时）；`eval/` 的评测脚本**强制走 mock**，保证 34/34、三版本对照、重放等数字可确定性复现，不受模型随机性影响。
 
 ## 目录结构
 
@@ -153,7 +153,7 @@ durable-run/
 │   ├── bussiness_flow.py   # 业务层：业务 activity（LLM 判断 + 确定性控制）
 │   ├── bussiness_store.py  # 业务层：7 张业务表 + 事务换绑 + 审批
 │   └── bussiness_state.py  # 业务层：三套业务状态机 + 迁移表
-├── eval/               # 证明层：harness(共享 Data/Solver/Scorer) / bench(30 数据化用例)
+├── eval/               # 证明层：harness(共享 Data/Solver/Scorer) / bench(34 数据化用例)
 │                       #   compare(三版本对照) / crash_recovery / replay / worker_demo
 │                       #   solvers/(V0 内存 / V1 checkpoint 朴素实现)
 ├── examples/           # 业务 demo（销售客户再分配，activity 全 mock）
@@ -194,7 +194,7 @@ runtime 是领域无关的内核，业务只是验证载体。接入新业务只
 - [x] P2 Activity 抽象 + 幂等约束 + 持久化执行循环（workflow/checkpoint）+ LLM 判断路径（mock 可跑）
 - [x] P3 故障注入 + 崩溃恢复（CRASH_AT + 事务回滚验证，恢复一致率 5/5）
 - [x] P4 HITL 审批 + 定时器 + 补偿
-- [x] P5 评测系统（30 用例 × 6 大类，`eval/bench.py`，通过率 30/30）
+- [x] P5 评测系统（34 用例 × 6 大类，`eval/bench.py`，通过率 34/34）
 - [x] P6 三版本对照（`eval/compare.py`，可靠率 V0 20% → V1 40% → V2 100%）
 - [x] P7 Trace + Replay（`runtime/trace.py` + `runtime/replay.py` + `eval/replay.py`，事件历史 / 崩溃现场定位 / 从 Event History 纯函数式重建状态）
 - [x] P8 文档与产品化（架构图 + README 完善 + 三句话）

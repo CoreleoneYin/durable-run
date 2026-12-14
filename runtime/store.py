@@ -137,6 +137,14 @@ class Store:
         self.conn.execute("UPDATE timers SET status='fired' WHERE id=?", (timer_id,))
         self._commit()
 
+    def cancel_timer(self, run_id: str, type_: str) -> None:
+        """业务侧取消 pending 定时器（幂等）：已 fired/不存在时不报错。"""
+        self.conn.execute(
+            "UPDATE timers SET status='fired' WHERE run_id=? AND type=? AND status='pending'",
+            (run_id, type_),
+        )
+        self._commit()
+
     # ---- 信号（signal，领域无关） ----
     def send_signal(self, run_id: str, signal_name: str, payload: dict | None = None) -> int:
         """外部投递信号：追加一条待消费信号，返回信号 id。"""

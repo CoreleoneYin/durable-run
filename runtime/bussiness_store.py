@@ -13,9 +13,13 @@ from .state import assert_transition
 from .store import Store, utcnow, utcnow_plus
 from .trace import EventType, emit
 from .bussiness_state import (
+    APPROVAL_TRANSITIONS,
     ASYNC_TASK_TRANSITIONS,
+    BPM_TRANSITIONS,
     TASK_TRANSITIONS,
+    ApprovalStatus,
     AsyncTaskStatus,
+    BpmStatus,
     TaskStatus,
 )
 
@@ -225,14 +229,25 @@ class BussinessStore(Store):
         self._commit()
         return flow_id
 
-    def approve_level(self, flow_id: str, level: int, approver: str) -> None:
-        row = self.conn.execute("SELECT approvers FROM approval_flows WHERE flow_id=?", (flow_id,)).fetchone()
+    def _approval_row(self, flow_id: str, level: int, approver: str) -> dict:
+        """审批前置校验：流存在、状态为 approving、级别匹配、审批人在名单。"""
+        row = self.conn.execute(
+            "SELECT status, current_level, approvers FROM approval_flows WHERE flow_id=?", (flow_id,)
+        ).fetchone()
         if row is None:
             raise ValueError(f"approval_flow not found: {flow_id}")
+        if ApprovalStatus(row["status"]) != ApprovalStatus.APPROVING:
+            raise ValueError(f"审批流已终止（{row['status']}），不能审批")
+        if row["current_level"] != level:
+            raise ValueError(f"审批级别不匹配：当前第 {row['current_level']} 级，收到第 {level} 级")
         approvers = json.loads(row["approvers"]) if row["approvers"] else {}
         allowed = approvers.get(str(level), [])
         if allowed and approver not in allowed:
             raise ValueError(f"越权审批：{approver!r} 无权审批第 {level} 级（允许：{allowed}）")
+        return row
+
+    def approve_level(self, flow_id: str, level: int, approver: str) -> None:
+        self._approval_row(flow_id, level, approver)
         self.conn.execute(
             "INSERT INTO approval_records(flow_id,level,approver,status,decided_at)"
             " VALUES(?,?,?,?,?)",
@@ -242,15 +257,27 @@ class BussinessStore(Store):
         self._commit()
 
     def reject_level(self, flow_id: str, level: int, approver: str, reason: str) -> None:
+        self._approval_row(flow_id, level, approver)  # 拒绝与通过同样受权限/状态/级别约束
         self.conn.execute(
             "INSERT INTO approval_records(flow_id,level,approver,status,reason,decided_at)"
             " VALUES(?,?,?,?,?,?)",
             (flow_id, level, approver, "rejected", reason, utcnow()),
         )
-        self.conn.execute("UPDATE approval_flows SET status='rejected' WHERE flow_id=?", (flow_id,))
+        self.conn.execute(
+            "UPDATE approval_flows SET status=? WHERE flow_id=?",
+            (ApprovalStatus.REJECTED.value, flow_id),
+        )
         self._commit()
 
     def set_flow_status(self, flow_id: str, status: str) -> None:
+        """审批流状态迁移（收口）：仅允许 APPROVAL_TRANSITIONS 中的合法边。"""
+        row = self.conn.execute("SELECT status FROM approval_flows WHERE flow_id=?", (flow_id,)).fetchone()
+        if row is None:
+            raise ValueError(f"approval_flow not found: {flow_id}")
+        assert_transition(
+            ApprovalStatus(row["status"]), ApprovalStatus(status),
+            APPROVAL_TRANSITIONS, "approval_flow",
+        )
         self.conn.execute("UPDATE approval_flows SET status=? WHERE flow_id=?", (status, flow_id))
         self._commit()
 
@@ -271,6 +298,11 @@ class BussinessStore(Store):
         return bpm_id
 
     def set_bpm_status(self, bpm_id: str, status: str) -> None:
+        """BPM 状态迁移（收口）：仅允许 BPM_TRANSITIONS 中的合法边。"""
+        row = self.conn.execute("SELECT status FROM bpm_flows WHERE bpm_id=?", (bpm_id,)).fetchone()
+        if row is None:
+            raise ValueError(f"bpm_flow not found: {bpm_id}")
+        assert_transition(BpmStatus(row["status"]), BpmStatus(status), BPM_TRANSITIONS, "bpm_flow")
         self.conn.execute("UPDATE bpm_flows SET status=?, updated_at=? WHERE bpm_id=?",
                           (status, utcnow(), bpm_id))
         self._commit()
@@ -311,10 +343,16 @@ class BussinessStore(Store):
             fail_if("rebind_fail")  # 故障注入点：换绑执行失败（无业务副作用）
             now = utcnow()
             for cid, sid in mapping.items():
-                self.conn.execute(
-                    "UPDATE customer_bindings SET to_sales=?, status='rebound' WHERE customer_id=?",
+                # 条件更新 + 行数检查：客户必须存在且仍 bound，否则回滚整个换绑
+                cur = self.conn.execute(
+                    "UPDATE customer_bindings SET to_sales=?, status='rebound' "
+                    "WHERE customer_id=? AND status='bound' AND from_sales IS NOT NULL",
                     (sid, cid),
                 )
+                if cur.rowcount != 1:
+                    raise ValueError(
+                        f"客户 {cid} 不存在或已换绑（影响行数 {cur.rowcount}），换绑中止"
+                    )
                 self.conn.execute(
                     "INSERT INTO rebind_log(customer_id,to_sales,at) VALUES(?,?,?)",
                     (cid, sid, now),

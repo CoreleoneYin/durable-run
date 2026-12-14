@@ -110,6 +110,17 @@ def _score_empty_customers(store, result):
         return ["空客户场景不应有客户绑定"]
     return []
 
+def _score_bpm_cancelled(store, result):
+    p = []
+    bpm = store.conn.execute("SELECT status FROM bpm_flows").fetchone()
+    if not bpm or bpm["status"] != "cancelled":
+        p.append(f"APP 拒绝后 BPM 应为 cancelled，实际 {bpm and bpm['status']}")
+    try:
+        store.create_bpm_flow("S1")  # 同销售应可重新发起
+    except Exception as e:
+        p.append(f"重新发起 BPM 被阻断: {type(e).__name__}")
+    return p
+
 def _score_cancel(store, result):
     tid = result["bindings"]["tid"]
     aid = result["bindings"]["aid"]
@@ -137,6 +148,7 @@ CUSTOM_SCORERS.update({
     "empty_customers": _score_empty_customers,
     "cancel": _score_cancel,
     "expire": _score_expire,
+    "bpm_cancelled_reinit": _score_bpm_cancelled,
 })
 
 
@@ -189,6 +201,15 @@ CASES: list[CaseSpec] = [
     CaseSpec("B06", "业务规则", "无客户可分配时空换绑成功", EMPTY,
              Action("workflow_run", AUTO),
              Expect(status="completed", async_status=2, custom="empty_customers")),
+    CaseSpec("B07", "业务规则", "方案含未知客户 → 换绑中止且无副作用", SET,
+             Action("store_ops", {"ops": [
+                 {"call": "create_async_task", "args": ["rebind"], "out": "aid",
+                  "kwargs": {"payload": {}}},
+                 {"call": "release_async_task", "args": ["$aid"]},
+                 {"call": "execute_rebind", "args": ["$aid", {"C001": "S2", "C999": "S2"}],
+                  "expect_raise": True},
+             ]}),
+             Expect(raised="ValueError", no_side_effect=True)),
 
     # ---- 人工审批（6）----
     CaseSpec("H01", "人工审批", "+1/+2 逐级通过", EMPTY,
@@ -225,6 +246,23 @@ CASES: list[CaseSpec] = [
              Action("workflow_run", {**HITL, "replay_actions": [
                  {"op": "approve_app"}, {"op": "reject_bpm"}]}),
              Expect(status="completed", task_status=4, async_status=5, no_side_effect=True)),
+    CaseSpec("H07", "人工审批", "越级审批被拒（第 1 级未批不能批第 2 级）", EMPTY,
+             Action("store_ops", {"ops": [
+                 {"call": "create_task", "out": "tid"},
+                 {"call": "create_approval_flow", "args": ["$tid"], "out": "fid"},
+                 {"call": "approve_level", "args": ["$fid", 2, "mgr2"], "expect_raise": True},
+             ]}),
+             Expect(raised="ValueError")),
+    CaseSpec("H08", "人工审批", "名单外审批人 reject 被拒", EMPTY,
+             Action("store_ops", {"ops": [
+                 {"call": "create_task", "out": "tid"},
+                 {"call": "create_approval_flow", "args": ["$tid"], "out": "fid"},
+                 {"call": "reject_level", "args": ["$fid", 1, "hacker", "hack"], "expect_raise": True},
+             ]}),
+             Expect(raised="ValueError")),
+    CaseSpec("H09", "人工审批", "APP 拒绝后 BPM 流关闭、同销售可重新发起", SET,
+             Action("workflow_run", {**HITL, "replay_actions": [{"op": "reject_app"}]}),
+             Expect(status="completed", task_status=0, custom="bpm_cancelled_reinit")),
 
     # ---- 工具故障（5）----
     CaseSpec("T01", "工具故障", "换绑失败 1 次后重试成功", SET,

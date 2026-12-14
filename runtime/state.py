@@ -5,15 +5,15 @@
 """
 from __future__ import annotations
 
-from enum import IntEnum
+from enum import Enum
 
 
-def can_transition(current: IntEnum, target: IntEnum, table: dict) -> bool:
+def can_transition(current: Enum, target: Enum, table: dict) -> bool:
     """判断 current → target 是否在合法迁移表 table 中。"""
     return target in table.get(current, set())
 
 
-def assert_transition(current: IntEnum, target: IntEnum, table: dict, what: str = "状态") -> None:
+def assert_transition(current: Enum, target: Enum, table: dict, what: str = "状态") -> None:
     """断言迁移合法；非法则抛 ValueError。"""
     if not can_transition(current, target, table):
         raise ValueError(f"非法{what}迁移: {current!r} -> {target!r}")

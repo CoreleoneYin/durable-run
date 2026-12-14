@@ -47,6 +47,7 @@ class BpmStatus(StrEnum):
     APPROVED = "approved"
     REJECTED = "rejected"
     TIMEOUT = "timeout"
+    CANCELLED = "cancelled"  # APP 审批终止导致 BPM 流作废（终态）
 
 
 # 分配任务（需要审批）合法迁移
@@ -74,4 +75,23 @@ ASYNC_TASK_TRANSITIONS: dict[AsyncTaskStatus, set[AsyncTaskStatus]] = {
     AsyncTaskStatus.FAILED: {AsyncTaskStatus.CREATED},  # 重试：重置回 0（未超上限）
     AsyncTaskStatus.SUCCEEDED: set(),                   # 终态
     AsyncTaskStatus.CANCELLED: set(),                   # 终态
+}
+
+# APP 审批流合法迁移
+APPROVAL_TRANSITIONS: dict[ApprovalStatus, set[ApprovalStatus]] = {
+    ApprovalStatus.PENDING: {ApprovalStatus.APPROVING},
+    ApprovalStatus.APPROVING: {ApprovalStatus.APPROVED, ApprovalStatus.REJECTED, ApprovalStatus.TIMEOUT},
+    ApprovalStatus.APPROVED: set(),    # 终态
+    ApprovalStatus.REJECTED: set(),    # 终态
+    ApprovalStatus.TIMEOUT: set(),     # 终态
+}
+
+# BPM 人员变动审批流合法迁移
+BPM_TRANSITIONS: dict[BpmStatus, set[BpmStatus]] = {
+    BpmStatus.HELD: {BpmStatus.APPROVING, BpmStatus.CANCELLED},   # 激活 / APP 终止后作废
+    BpmStatus.APPROVING: {BpmStatus.APPROVED, BpmStatus.REJECTED, BpmStatus.TIMEOUT},
+    BpmStatus.APPROVED: set(),     # 终态
+    BpmStatus.REJECTED: set(),     # 终态
+    BpmStatus.TIMEOUT: set(),      # 终态
+    BpmStatus.CANCELLED: set(),    # 终态
 }
